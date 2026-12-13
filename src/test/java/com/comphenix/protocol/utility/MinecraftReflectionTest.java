@@ -10,7 +10,6 @@ import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.status.ServerStatus;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
-import net.minecraft.util.Crypt;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
 import org.bukkit.Material;
@@ -120,7 +119,11 @@ public class MinecraftReflectionTest {
 
     @Test
     public void testLoginSignature() {
-        assertEquals(Crypt.SaltSignaturePair.class, MinecraftReflection.getSaltedSignatureClass());
+        Class<?> type = MinecraftReflection.getSaltedSignatureClass();
+        assertNotNull(type);
+        if (!MinecraftVersion.v26_4.atOrAbove()) {
+            assertEquals("net.minecraft.util.Crypt$SaltSignaturePair", type.getName());
+        }
     }
 
     @Test

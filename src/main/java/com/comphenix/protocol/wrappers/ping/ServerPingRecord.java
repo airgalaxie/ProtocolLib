@@ -59,7 +59,13 @@ public final class ServerPingRecord implements ServerPingImpl {
                 PLAYER_SAMPLE_CLASS = MinecraftReflection.getServerPingPlayerSampleClass();
                 SERVER_DATA_CLASS = MinecraftReflection.getServerPingServerDataClass();
 
-                PING_CTOR = Accessors.getConstructorAccessor(SERVER_PING, MinecraftReflection.getIChatBaseComponentClass(), Optional.class, Optional.class, Optional.class, boolean.class);
+                Class<?> component = MinecraftReflection.getIChatBaseComponentClass();
+                PING_CTOR = Accessors.getConstructorAccessorOrNull(SERVER_PING, component,
+                        Optional.class, Optional.class, Optional.class, boolean.class, Optional.class);
+                if (PING_CTOR == null) {
+                    PING_CTOR = Accessors.getConstructorAccessor(SERVER_PING, component,
+                            Optional.class, Optional.class, Optional.class, boolean.class);
+                }
 
                 DATA_WRAPPER = AutoWrapper.wrap(ServerData.class, SERVER_DATA_CLASS);
                 SAMPLE_WRAPPER = AutoWrapper.wrap(PlayerSample.class, PLAYER_SAMPLE_CLASS);
@@ -174,6 +180,7 @@ public final class ServerPingRecord implements ServerPingImpl {
     private PlayerSample playerSample;
     private ServerData serverData;
     private Favicon favicon;
+    private Optional<?> contact = Optional.empty();
     private boolean enforceSafeChat;
     private boolean playersVisible = true;
 
@@ -225,6 +232,9 @@ public final class ServerPingRecord implements ServerPingImpl {
         Optional<Object> faviconHandle = optionals.readSafely(2);
         this.favicon = faviconHandle.isPresent() ? FAVICON_WRAPPER.wrap(faviconHandle.get()) : defaultFavicon();
 
+        if (optionals.size() > 3) {
+            this.contact = optionals.read(3);
+        }
         this.enforceSafeChat = structure.getBooleans().readSafely(0);
     }
 
@@ -367,6 +377,9 @@ public final class ServerPingRecord implements ServerPingImpl {
         Optional<Object> versionHandle = Optional.ofNullable(serverData != null ? DATA_WRAPPER.unwrap(serverData) : null);
         Optional<Object> favHandle = Optional.ofNullable(favicon != null ? FAVICON_WRAPPER.unwrap(favicon) : null);
 
+        if (PING_CTOR.getConstructor().getParameterCount() == 6) {
+            return PING_CTOR.invoke(descHandle, playersHandle, versionHandle, favHandle, enforceSafeChat, contact);
+        }
         return PING_CTOR.invoke(descHandle, playersHandle, versionHandle, favHandle, enforceSafeChat);
     }
 

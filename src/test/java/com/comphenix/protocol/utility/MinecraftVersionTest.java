@@ -48,13 +48,12 @@ class MinecraftVersionTest {
 
     @Test
     void testCurrent() {
-        assertEquals(MinecraftVersion.LATEST, MinecraftVersion.getCurrentVersion());
+        assertEquals(new MinecraftVersion(MinecraftReflectionTestUtil.RELEASE_TARGET), MinecraftVersion.getCurrentVersion());
     }
 
     @Test
     void testCurrentProtocol() {
-        // MIN_VALUE is returned when the current version is not supported
-        assertNotEquals(MinecraftProtocolVersion.getCurrentVersion(), Integer.MIN_VALUE);
+        assertEquals(net.minecraft.SharedConstants.getCurrentVersion().protocolVersion(), MinecraftProtocolVersion.getCurrentVersion());
     }
 
     @Test

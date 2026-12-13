@@ -93,13 +93,14 @@ public class WrappedServerPingTest {
                 ))),
                 Optional.empty(),
                 Optional.empty(),
-                false
+                false, Optional.of("admin@example.org")
         ));
 
         PacketContainer container = PacketContainer.fromPacket(packet);
 
         WrappedServerPing wrappedServerStatus = container.getServerPings().read(0);
         assertEquals(2, wrappedServerStatus.getPlayers().size());
+        assertEquals(Optional.of("admin@example.org"), ((ServerStatus) wrappedServerStatus.getHandle()).contact());
     }
 
     @Test

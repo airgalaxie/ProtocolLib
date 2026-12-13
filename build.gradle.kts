@@ -12,7 +12,7 @@ plugins {
 group = "net.dmulloy2"
 description = "Provides access to the Minecraft protocol"
 
-val mcVersion = "26.2"
+val mcVersion = providers.gradleProperty("mcVersion").getOrElse("26.4")
 val isSnapshot = version.toString().endsWith("-SNAPSHOT")
 val isJitPack = System.getenv("JITPACK")?.equals("true", ignoreCase = true) ?: false
 val commitHash = System.getenv("COMMIT_SHA") ?: ""
@@ -45,9 +45,11 @@ repositories {
 
 dependencies {
     implementation("net.bytebuddy:byte-buddy:1.18.2")
+    compileOnly("com.google.code.findbugs:jsr305:3.0.2")
+    testCompileOnly("com.google.code.findbugs:jsr305:3.0.2")
     compileOnly("org.spigotmc:spigot-api:${mcVersion}-R0.1-SNAPSHOT")
     compileOnly("org.spigotmc:spigot:${mcVersion}-R0.1-SNAPSHOT")//:remapped-mojang")
-    compileOnly("io.netty:netty-all:4.2.16.Final")
+    // Spigot supplies the matching Netty modules for each server version.
     compileOnly("net.kyori:adventure-text-serializer-gson:4.25.0")
     compileOnly("com.googlecode.json-simple:json-simple:1.1.1")
 
@@ -55,8 +57,6 @@ dependencies {
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:6.0.1")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.0.1")
     testImplementation("org.mockito:mockito-core:5.21.0")
-    testImplementation("io.netty:netty-common:4.2.16.Final")
-    testImplementation("io.netty:netty-transport:4.2.16.Final")
     testImplementation("org.spigotmc:spigot:${mcVersion}-R0.1-SNAPSHOT")//:remapped-mojang")
     testImplementation("net.kyori:adventure-text-serializer-gson:4.25.0")
     testImplementation("net.kyori:adventure-text-serializer-plain:4.25.0")

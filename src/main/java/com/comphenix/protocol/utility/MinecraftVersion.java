@@ -36,6 +36,9 @@ import org.bukkit.Server;
  * @author Kristian
  */
 public final class MinecraftVersion implements Comparable<MinecraftVersion>, Serializable {
+    public static final MinecraftVersion v26_4 = new MinecraftVersion("26.4");
+    public static final MinecraftVersion v26_3 = new MinecraftVersion("26.3");
+
     /**
      * Version 26.2 - chaos cubed
      */
@@ -194,7 +197,7 @@ public final class MinecraftVersion implements Comparable<MinecraftVersion>, Ser
     /**
      * The latest release version of minecraft.
      */
-    public static final MinecraftVersion LATEST = v26_2;
+    public static final MinecraftVersion LATEST = v26_4;
 
     // used when serializing
     private static final long serialVersionUID = -8695133558996459770L;

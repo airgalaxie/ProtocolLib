@@ -187,7 +187,9 @@ public abstract class EnumWrappers {
         DROP_ITEM,
         RELEASE_USE_ITEM,
         SWAP_HELD_ITEMS("SWAP_ITEM_WITH_OFFHAND"),
-        STAB;
+        STAB,
+        CHANGE_DESTROY_DIRECTION,
+        CANCEL_USE_ITEM;
 
         final String[] aliases;
         PlayerDigType(String... aliases) {
@@ -803,7 +805,10 @@ public abstract class EnumWrappers {
             PLAYER_DIG_TYPE_CLASS = getEnum(PacketType.Play.Client.BLOCK_DIG.getPacketClass(), 1);
             PLAYER_ACTION_CLASS = getEnum(PacketType.Play.Client.ENTITY_ACTION.getPacketClass(), 0);
             SCOREBOARD_ACTION_CLASS = getEnum(PacketType.Play.Server.SCOREBOARD_SCORE.getPacketClass(), 0);
-            PARTICLE_CLASS = getEnum(PacketType.Play.Server.WORLD_PARTICLES.getPacketClass(), 0);
+            // Since 26.3 the first enum controls randomization, not the particle type.
+            if (!MinecraftVersion.v26_3.atOrAbove()) {
+                PARTICLE_CLASS = getEnum(PacketType.Play.Server.WORLD_PARTICLES.getPacketClass(), 0);
+            }
 
             PLAYER_INFO_ACTION_CLASS = getEnum(PacketType.Play.Server.PLAYER_INFO.getPacketClass(), 0);
             if (PLAYER_INFO_ACTION_CLASS == null) {

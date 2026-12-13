@@ -35,12 +35,12 @@ public class ProtocolLibrary {
     /**
      * The maximum version ProtocolLib has been tested with.
      */
-    public static final String MAXIMUM_MINECRAFT_VERSION = "26.2";
+    public static final String MAXIMUM_MINECRAFT_VERSION = "26.4";
 
     /**
-     * The date (with ISO 8601 or YYYY-MM-DD) when the most recent version (26.2) was released.
+     * The date (with ISO 8601 or YYYY-MM-DD) when the most recent version (26.4) was released.
      */
-    public static final String MINECRAFT_LAST_RELEASE_DATE = "2026-06-16";
+    public static final String MINECRAFT_LAST_RELEASE_DATE = "2026-12-08";
 
     private static Plugin plugin;
     private static ProtocolConfig config;

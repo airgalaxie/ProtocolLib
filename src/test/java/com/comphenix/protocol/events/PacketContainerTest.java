@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -68,6 +69,7 @@ import com.comphenix.protocol.reflect.accessors.FieldAccessor;
 import com.comphenix.protocol.reflect.cloning.SerializableCloner;
 import com.comphenix.protocol.utility.MinecraftMethods;
 import com.comphenix.protocol.utility.MinecraftReflection;
+import com.comphenix.protocol.utility.MinecraftVersion;
 import com.comphenix.protocol.wrappers.BlockPosition;
 import com.comphenix.protocol.wrappers.BukkitConverters;
 import com.comphenix.protocol.wrappers.ComponentConverter;
@@ -179,6 +181,9 @@ public class PacketContainerTest {
     public void testGetShorts() {
         PacketContainer itemData = new PacketContainer(PacketType.Play.Server.REL_ENTITY_MOVE);
         this.testPrimitive(itemData.getShorts(), 0, (short) 0, (short) 1);
+        itemData.getShorts().write(1, (short) -2).write(2, (short) 3);
+        assertEquals(List.of((short) 1, (short) -2, (short) 3), itemData.getShorts().getValues());
+        assertEquals((short) 0, new PacketContainer(PacketType.Play.Server.REL_ENTITY_MOVE).getShorts().read(0));
     }
 
     @Test
@@ -872,10 +877,18 @@ public class PacketContainerTest {
 
         byte[] signature = new byte[256];
         WrappedMessageSignature wrappedSignature = new WrappedMessageSignature(signature);
+        int optionalCount = chatPacket.getOptionalStructures().size();
         chatPacket.getMessageSignatures().write(0, wrappedSignature);
+        assertEquals(optionalCount, chatPacket.getOptionalStructures().size());
 
         WrappedMessageSignature read = chatPacket.getMessageSignatures().read(0);
         assertArrayEquals(signature, read.getBytes());
+        chatPacket.getMessageSignatures().write(0, null);
+        assertNull(chatPacket.getMessageSignatures().read(0));
+
+        PacketContainer outgoing = new PacketContainer(PacketType.Play.Server.CHAT);
+        assertEquals(1, outgoing.getMessageSignatures().size());
+        assertEquals(MinecraftVersion.v26_3.atOrAbove() ? 2 : 0, outgoing.getOptionalStructures().size());
     }
 
     private void assertPacketsEqualAndSerializable(PacketContainer constructed, PacketContainer cloned) {

@@ -3,8 +3,6 @@ package com.comphenix.protocol;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
-import java.util.concurrent.Executors;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import com.comphenix.protocol.reflect.accessors.Accessors;
@@ -28,7 +26,6 @@ import net.minecraft.server.ReloadableServerResources;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.packs.PackType;
-import net.minecraft.server.packs.repository.Pack;
 import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
@@ -129,26 +126,27 @@ public class BukkitInitialization {
 
             PackRepository repo = ServerPacksSource.createVanillaTrustedRepository();
             repo.reload();
+            repo.setSelected(repo.getAvailableIds());
 
             ResourceManager resourceManager = new MultiPackResourceManager(
                 PackType.SERVER_DATA,
-                repo.getAvailablePacks().stream().map(Pack::open).collect(Collectors.toList())
+                repo.openAllSelected()
             );
 
             LayeredRegistryAccess<RegistryLayer> layeredAccess1 = RegistryLayer.createRegistryAccess();
             List<net.minecraft.core.Registry.PendingTags<?>> tags = TagLoader.loadTagsForExistingRegistries(resourceManager, layeredAccess1.getLayer(RegistryLayer.STATIC));
-            RegistryAccess.Frozen access1 = layeredAccess1.getAccessForLoading(RegistryLayer.WORLDGEN);
+            RegistryAccess.Frozen access1 = layeredAccess1.getAccessForLoading(RegistryLayer.WORLD);
             List<HolderLookup.RegistryLookup<?>> list1 = TagLoader.buildUpdatedLookups(access1, tags);
 
             RegistryAccess.Frozen access2;
 
             try {
-                access2 = RegistryDataLoader.load(resourceManager, list1, RegistryDataLoader.WORLDGEN_REGISTRIES, Executors.newSingleThreadExecutor()).get();
+                access2 = RegistryDataLoader.load(resourceManager, list1, RegistryDataLoader.WORLD_REGISTRIES, MoreExecutors.directExecutor()).get();
             } catch (Exception ex) {
                 throw new RuntimeException(ex);
             }
             
-            LayeredRegistryAccess<RegistryLayer> layeredAccess2 = layeredAccess1.replaceFrom(RegistryLayer.WORLDGEN, access2);
+            LayeredRegistryAccess<RegistryLayer> layeredAccess2 = layeredAccess1.replaceFrom(RegistryLayer.WORLD, access2);
             RegistryAccess.Frozen registryCustom = layeredAccess2.compositeAccess().freeze();
 
             ReloadableServerResources dataPackResources = ReloadableServerResources.loadResources(

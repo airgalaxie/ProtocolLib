@@ -121,10 +121,16 @@ public abstract class AbstractStructure {
 
     /**
      * Retrieves a read/write structure for every short field.
+     * Since 26.3 this also exposes the three components of a linear movement delta.
+     * Stepped movement has no equivalent short fields.
      * @return A modifier for every short field.
      */
     public StructureModifier<Short> getShorts() {
-        return structureModifier.withType(short.class);
+        StructureModifier<Short> shorts = structureModifier.withType(short.class);
+        if (MinecraftVersion.v26_3.atOrAbove() && shorts.size() == 0) {
+            return MovementModifiers.delta(structureModifier, shorts);
+        }
+        return shorts;
     }
 
     /**
@@ -1167,10 +1173,16 @@ public abstract class AbstractStructure {
      * @return read/writer structure direct access to unsalted signature data for example in chat message (since 1.19.3)
      */
     public StructureModifier<WrappedMessageSignature> getMessageSignatures() {
-        return structureModifier.withType(
-                MinecraftReflection.getMessageSignatureClass(),
-                BukkitConverters.getWrappedMessageSignatureConverter()
-        );
+        Class<?> signature = MinecraftReflection.getMessageSignatureClass();
+        EquivalentConverter<WrappedMessageSignature> converter = BukkitConverters.getWrappedMessageSignatureConverter();
+        StructureModifier<WrappedMessageSignature> direct = structureModifier.withType(signature, converter);
+        if (direct.size() > 0 || !MinecraftVersion.v26_3.atOrAbove()) {
+            return direct;
+        }
+        return structureModifier.withParamType(Optional.class, Converters.handle(
+                value -> Optional.ofNullable(value).map(converter::getGeneric),
+                value -> value == null ? null : ((Optional<?>) value).map(converter::getSpecific).orElse(null),
+                WrappedMessageSignature.class), signature);
     }
 
     /**
@@ -1300,10 +1312,16 @@ public abstract class AbstractStructure {
      * Retrieve a read/write structure for {@link WrappedPositionMoveRotation} (available since Minecraft 1.21.2).
      * <p>
      * This is used in packets such as {@code ENTITY_TELEPORT} and {@code ENTITY_POSITION_SYNC}.
+     * Since 26.3, entity position sync exposes the path endpoint and body rotation.
+     * Reading returns zero velocity. Writing replaces the path with a linear path
+     * and leaves head rotation unchanged. Velocity is no longer part of this packet.
      *
      * @return A modifier for PositionMoveRotation fields.
      */
     public StructureModifier<WrappedPositionMoveRotation> getPositionMoveRotation() {
+        if (MinecraftVersion.v26_3.atOrAbove() && MovementModifiers.isPositionSync(handle)) {
+            return MovementModifiers.position(structureModifier);
+        }
         return structureModifier.withType(
                 MinecraftReflection.getPositionMoveRotationClass(),
                 WrappedPositionMoveRotation.getConverter()

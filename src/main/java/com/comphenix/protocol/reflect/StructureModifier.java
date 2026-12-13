@@ -532,7 +532,8 @@ public class StructureModifier<T> {
         }
 
         // Do we need to update the cache?
-        StructureModifier<R> result = (StructureModifier<R>) this.subtypeCache.get(fieldType);
+        StructureModifier<R> result = paramTypes.length == 0
+                ? (StructureModifier<R>) this.subtypeCache.get(fieldType) : null;
         if (result == null) {
             List<FieldAccessor> fields = new ArrayList<>();
             Map<FieldAccessor, Integer> defaults = new HashMap<>();
@@ -571,7 +572,9 @@ public class StructureModifier<T> {
 
             // Cache structure modifiers
             result = this.withFieldType(fieldType, fields, defaults);
-            this.subtypeCache.put(fieldType, result);
+            if (paramTypes.length == 0) {
+                this.subtypeCache.put(fieldType, result);
+            }
         }
 
         // Add the target too

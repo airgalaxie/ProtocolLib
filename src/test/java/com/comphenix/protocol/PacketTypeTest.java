@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import com.comphenix.protocol.events.PacketContainer;
 import com.comphenix.protocol.injector.packet.PacketRegistry;
 import com.comphenix.protocol.utility.MinecraftReflection;
+import com.comphenix.protocol.utility.MinecraftVersion;
 import com.comphenix.protocol.wrappers.WrappedChatComponent;
 
 import net.minecraft.network.protocol.login.ServerboundHelloPacket;
@@ -262,6 +263,29 @@ public class PacketTypeTest {
             if (!notSerializable.contains(type) && type.isSupported()) {
                 assertNotNull(PacketRegistry.getStreamCodec(type.getPacketClass()), "missing serializer for " + type);
             }
+        }
+    }
+
+    @Test
+    public void testVersionedPacketMappings() {
+        boolean options = MinecraftVersion.v26_4.atOrAbove();
+        assertEquals(options ? "ClientboundKeyPacket" : "ClientboundHelloPacket",
+                PacketType.Login.Server.ENCRYPTION_BEGIN.getPacketClass().getSimpleName());
+        assertEquals(options ? "ClientboundSetupCompressionPacket" : "ClientboundLoginCompressionPacket",
+                PacketType.Login.Server.SET_COMPRESSION.getPacketClass().getSimpleName());
+        assertEquals(options, PacketType.Login.Server.APPLY_OPTIONS.isSupported());
+        assertEquals(options, PacketType.Login.Client.OPTIONS_APPLIED.isSupported());
+        assertEquals(options, PacketType.Play.Server.ADD_ENTITY_MOTION.isSupported());
+
+        boolean punch = MinecraftVersion.v26_3.atOrAbove();
+        assertEquals(punch, PacketType.Play.Client.PUNCH.isSupported());
+        assertEquals(!punch, PacketType.Play.Client.ARM_ANIMATION.isSupported());
+        assertEquals(punch, PacketType.Play.Server.SWING_ANIMATION.isSupported());
+        assertEquals(punch, PacketType.Play.Server.ADD_TRANSIENT_BLOCK.isSupported());
+        assertEquals(punch, PacketType.Play.Server.POST_EFFECTS.isSupported());
+        assertEquals(punch, PacketType.Configuration.Server.POST_EFFECTS.isSupported());
+        if (options) {
+            assertTrue(PacketType.Configuration.Server.COMMANDS.isSupported());
         }
     }
 

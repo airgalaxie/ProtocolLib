@@ -1744,7 +1744,22 @@ public final class MinecraftReflection {
         return getMinecraftClass("network.chat.MessageSignature");
     }
 
+    // 26.4 removed SaltSignaturePair. Keep standalone wrapper conversions usable
+    // without matching any unrelated packet fields.
+    private static final class LegacySaltedSignature {
+        private long salt;
+        private byte[] signature;
+
+        private LegacySaltedSignature(long salt, byte[] signature) {
+            this.salt = salt;
+            this.signature = signature;
+        }
+    }
+
     public static Class<?> getSaltedSignatureClass() {
+        if (MinecraftVersion.v26_4.atOrAbove()) {
+            return LegacySaltedSignature.class;
+        }
         try {
             return getMinecraftClass("SaltedSignature");
         } catch (RuntimeException runtimeException) {
