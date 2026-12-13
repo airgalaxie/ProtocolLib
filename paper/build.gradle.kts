@@ -11,6 +11,7 @@ group = "net.dmulloy2"
 version = rootProject.version
 
 val mcVersion: String by project
+val nettyVersion = providers.gradleProperty("nettyVersion").get()
 val isSnapshot = version.toString().endsWith("-SNAPSHOT")
 val commitHash = System.getenv("COMMIT_SHA") ?: ""
 val isCI = commitHash.isNotEmpty()
@@ -34,16 +35,18 @@ dependencies {
     implementation(project(":"))
     paperweight.paperDevBundle("$mcVersion.build.+")
 
-    compileOnly("io.netty:netty-all:4.2.16.Final")
+    compileOnly(platform("io.netty:netty-bom:$nettyVersion"))
+    compileOnly("io.netty:netty-all")
     compileOnly("net.kyori:adventure-text-serializer-gson:4.25.0")
     compileOnly("commons-lang:commons-lang:2.6")
 
+    testImplementation(platform("io.netty:netty-bom:$nettyVersion"))
     testImplementation("org.junit.jupiter:junit-jupiter-engine:6.0.1")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:6.0.1")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.0.1")
     testImplementation("org.mockito:mockito-core:5.21.0")
-    testImplementation("io.netty:netty-common:4.2.16.Final")
-    testImplementation("io.netty:netty-transport:4.2.16.Final")
+    testImplementation("io.netty:netty-common")
+    testImplementation("io.netty:netty-transport")
     testImplementation("net.kyori:adventure-text-serializer-gson:4.25.0")
     testImplementation("net.kyori:adventure-text-serializer-plain:4.25.0")
     testImplementation("commons-lang:commons-lang:2.6")

@@ -12,6 +12,7 @@ group = "net.dmulloy2"
 description = "Provides access to the Minecraft protocol"
 
 val mcVersion: String by project
+val nettyVersion = providers.gradleProperty("nettyVersion").get()
 val isSnapshot = version.toString().endsWith("-SNAPSHOT")
 val isJitPack = System.getenv("JITPACK")?.equals("true", ignoreCase = true) ?: false
 val commitHash = System.getenv("COMMIT_SHA") ?: ""
@@ -49,7 +50,8 @@ dependencies {
     compileOnly("com.mojang:authlib:13.0.85")
     compileOnly("com.mojang:datafixerupper:11.0.22")
     compileOnly("com.google.code.findbugs:jsr305:3.0.2")
-    compileOnly("io.netty:netty-all:4.2.16.Final")
+    compileOnly(platform("io.netty:netty-bom:$nettyVersion"))
+    compileOnly("io.netty:netty-all")
     compileOnly("net.kyori:adventure-text-serializer-gson:4.25.0")
     compileOnly("com.googlecode.json-simple:json-simple:1.1.1")
     compileOnly("commons-lang:commons-lang:2.6")
