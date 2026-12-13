@@ -21,7 +21,8 @@ package com.comphenix.protocol.utility;
  */
 public final class Util {
 
-    private static final boolean SPIGOT = classExists("org.spigotmc.SpigotConfig");
+    private static final boolean SPIGOT = classExists("org.spigotmc.SpigotConfig")
+            || classExists("io.papermc.paper.configuration.GlobalConfiguration");
     private static final boolean FOLIA = classExists("io.papermc.paper.threadedregions.RegionizedServer");
 
     public static boolean classExists(String className) {
@@ -34,8 +35,8 @@ public final class Util {
     }
 
     /**
-     * Whether this server is running Spigot or a Spigot fork. This works by checking if the SpigotConfig exists, which
-     * should be true of all forks.
+     * Whether this server is running Spigot or a Spigot fork. This checks for Spigot's configuration class or Paper's
+     * global configuration class, as recent Paper versions no longer include SpigotConfig.
      *
      * @return True if it is, false if not.
      */
@@ -45,6 +46,32 @@ public final class Util {
 
     public static boolean isUsingFolia() {
         return FOLIA;
+    }
+
+    /**
+     * Whether the given class is loaded by ProtocolLib's class loader or one of its parents (the server and the JDK),
+     * so it lives at least as long as ProtocolLib. Static caches must only keep such classes: a class of another plugin
+     * would keep that plugin's class loader alive after the plugin is disabled or reloaded.
+     *
+     * @param type the class to check.
+     * @return true if the class may be kept in a static cache of ProtocolLib.
+     */
+    public static boolean isLoadedByProtocolLibOrParent(Class<?> type) {
+        if (type == null) {
+            return false;
+        }
+
+        ClassLoader loader = type.getClassLoader();
+        if (loader == null) {
+            return true;
+        }
+
+        for (ClassLoader current = Util.class.getClassLoader(); current != null; current = current.getParent()) {
+            if (current == loader) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

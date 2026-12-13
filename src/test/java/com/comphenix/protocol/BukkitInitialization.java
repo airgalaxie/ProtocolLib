@@ -11,6 +11,11 @@ import com.comphenix.protocol.utility.MinecraftReflectionTestUtil;
 
 import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.MoreExecutors;
+import io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent;
+import io.papermc.paper.configuration.GlobalConfiguration;
+import io.papermc.paper.configuration.WorldConfiguration;
+import io.papermc.paper.registry.PaperRegistryAccess;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import net.minecraft.SharedConstants;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.HolderLookup;
@@ -21,6 +26,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.RegistryLayer;
 import net.minecraft.server.ReloadableServerResources;
 import net.minecraft.server.dedicated.DedicatedServer;
@@ -34,10 +40,13 @@ import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.tags.TagKey;
 import net.minecraft.tags.TagLoader;
+import net.minecraft.util.Util;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.level.DataPackConfig;
+import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.material.Fluid;
 import org.apache.logging.log4j.LogManager;
@@ -59,7 +68,6 @@ import org.bukkit.craftbukkit.util.CraftMagicNumbers;
 import org.bukkit.craftbukkit.util.CraftNamespacedKey;
 import org.bukkit.craftbukkit.util.Versioning;
 import org.jetbrains.annotations.NotNull;
-import org.spigotmc.SpigotWorldConfig;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -118,15 +126,26 @@ public class BukkitInitialization {
                 ex.printStackTrace();
             }
 
+            SharedConstants.tryDetectVersion();
             instance.setPackage();
 
             // Minecraft Data Init
-            SharedConstants.tryDetectVersion(); // .tryDetectVersion()
             Bootstrap.bootStrap(); // .bootStrap()
+            Bootstrap.validate();
 
             PackRepository repo = ServerPacksSource.createVanillaTrustedRepository();
-            repo.reload();
-            repo.setSelected(repo.getAvailableIds());
+            MinecraftServer.configurePackRepository(
+                    repo,
+                    new WorldDataConfiguration(
+                            new DataPackConfig(
+                                    FeatureFlags.REGISTRY.toNames(FeatureFlags.REGISTRY.allFlags())
+                                            .stream()
+                                            .map(Identifier::getPath)
+                                            .toList(),
+                                    List.of()),
+                            FeatureFlags.REGISTRY.allFlags()),
+                    true,
+                    false);
 
             ResourceManager resourceManager = new MultiPackResourceManager(
                 PackType.SERVER_DATA,
@@ -141,13 +160,44 @@ public class BukkitInitialization {
             RegistryAccess.Frozen access2;
 
             try {
-                access2 = RegistryDataLoader.load(resourceManager, list1, RegistryDataLoader.WORLD_REGISTRIES, MoreExecutors.directExecutor()).get();
+                access2 = RegistryDataLoader.load(
+                        resourceManager,
+                        list1,
+                        RegistryDataLoader.WORLD_REGISTRIES,
+                        Util.backgroundExecutor(),
+                        ReloadableRegistrarEvent.Cause.INITIAL).get();
             } catch (Exception ex) {
                 throw new RuntimeException(ex);
             }
-            
-            LayeredRegistryAccess<RegistryLayer> layeredAccess2 = layeredAccess1.replaceFrom(RegistryLayer.WORLD, access2);
+
+            LayeredRegistryAccess<RegistryLayer> layeredAccess2 =
+                    layeredAccess1.replaceFrom(RegistryLayer.WORLD, access2);
+            List<HolderLookup.RegistryLookup<?>> dimensionLookups =
+                    Stream.concat(list1.stream(), access2.listRegistries()).toList();
+            RegistryAccess.Frozen dimensions = RegistryDataLoader.load(
+                    resourceManager,
+                    dimensionLookups,
+                    RegistryDataLoader.DIMENSION_REGISTRIES,
+                    Util.backgroundExecutor(),
+                    ReloadableRegistrarEvent.Cause.INITIAL).join();
+            layeredAccess2 = layeredAccess2.replaceFrom(RegistryLayer.DIMENSIONS, dimensions);
+
+            try {
+                Class.forName(Registry.class.getName());
+            } catch (ClassNotFoundException exception) {
+                throw new RuntimeException(exception);
+            }
+
             RegistryAccess.Frozen registryCustom = layeredAccess2.compositeAccess().freeze();
+            PaperRegistryAccess paperRegistryAccess = PaperRegistryAccess.instance();
+            GlobalConfiguration globalConfiguration = new GlobalConfiguration();
+            globalConfiguration.collisions = globalConfiguration.new Collisions();
+            globalConfiguration.advancements = globalConfiguration.new Advancements();
+            globalConfiguration.advancements.disabled = Collections.emptySet();
+            Accessors.getMethodAccessor(
+                    GlobalConfiguration.class,
+                    "set",
+                    GlobalConfiguration.class).invoke(null, globalConfiguration);
 
             ReloadableServerResources dataPackResources = ReloadableServerResources.loadResources(
                 resourceManager,
@@ -157,7 +207,8 @@ public class BukkitInitialization {
                 Commands.CommandSelection.DEDICATED /* DEDICATED */,
                 LevelBasedPermissionSet.ALL,
                 MoreExecutors.directExecutor(),
-                MoreExecutors.directExecutor()
+                MoreExecutors.directExecutor(),
+                ReloadableRegistrarEvent.Cause.INITIAL
             ).join();
             dataPackResources.updateComponentsAndStaticRegistryTags();
 
@@ -175,6 +226,13 @@ public class BukkitInitialization {
             DedicatedServer mockedGameServer = mock(DedicatedServer.class);
 
             when(mockedGameServer.registryAccess()).thenReturn(registryCustom);
+            try {
+                FieldAccessor serverInstance = Accessors.getFieldAccessor(
+                        MinecraftServer.class.getDeclaredField("SERVER"));
+                serverInstance.set(null, mockedGameServer);
+            } catch (NoSuchFieldException exception) {
+                throw new RuntimeException(exception);
+            }
 
             when(mockedServer.getLogger()).thenReturn(java.util.logging.Logger.getLogger("Minecraft"));
             when(mockedServer.getName()).thenReturn("Mock Server");
@@ -191,7 +249,7 @@ public class BukkitInitialization {
             });
             when(mockedServer.getRegistry(any())).thenAnswer(invocation -> {
                 Class<Keyed> registryType = invocation.getArgument(0);
-                Object registry = CraftRegistry.createRegistry(registryType, registryCustom);
+                Object registry = paperRegistryAccess.getRegistry(registryType);
 
                 if (registry == null) {
                     System.err.println("WARN: Missing registry for " + registryType);
@@ -242,14 +300,15 @@ public class BukkitInitialization {
             });
 
             ServerLevel nmsWorld = mock(ServerLevel.class);
-            SpigotWorldConfig mockWorldConfig = mock(SpigotWorldConfig.class);
-
-            try {
-                FieldAccessor spigotConfig = Accessors.getFieldAccessor(nmsWorld.getClass().getField("spigotConfig"));
-                spigotConfig.set(nmsWorld, mockWorldConfig);
-            } catch (ReflectiveOperationException ex) {
-                throw new RuntimeException(ex);
-            }
+            WorldConfiguration worldConfiguration = (WorldConfiguration) Accessors.getConstructorAccessor(
+                    WorldConfiguration.class,
+                    Identifier.class).invoke(Identifier.parse("minecraft:test"));
+            worldConfiguration.entities = worldConfiguration.new Entities();
+            worldConfiguration.entities.activationRange = worldConfiguration.entities.new ActivationRange();
+            worldConfiguration.entities.spawning =
+                    worldConfiguration.entities.new Spawning();
+            worldConfiguration.entities.spawning.despawnTime = new Reference2ObjectOpenHashMap<>();
+            when(nmsWorld.paperConfig()).thenReturn(worldConfiguration);
 
             CraftWorld world = mock(CraftWorld.class);
             when(world.getHandle()).thenReturn(nmsWorld);
@@ -308,6 +367,36 @@ public class BukkitInitialization {
         public Stream<T> stream() {
             List<T> empty = Collections.emptyList();
             return empty.stream();
+        }
+
+        @Override
+        public Stream<NamespacedKey> keyStream() {
+            return Stream.empty();
+        }
+
+        @Override
+        public NamespacedKey getKey(T value) {
+            return null;
+        }
+
+        @Override
+        public boolean hasTag(io.papermc.paper.registry.tag.TagKey<T> key) {
+            return false;
+        }
+
+        @Override
+        public io.papermc.paper.registry.tag.Tag<T> getTag(io.papermc.paper.registry.tag.TagKey<T> key) {
+            return null;
+        }
+
+        @Override
+        public java.util.Collection<io.papermc.paper.registry.tag.Tag<T>> getTags() {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public int size() {
+            return 0;
         }
     }
 }

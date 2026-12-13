@@ -36,7 +36,14 @@ import org.bukkit.Server;
  * @author Kristian
  */
 public final class MinecraftVersion implements Comparable<MinecraftVersion>, Serializable {
+    /**
+     * Version 26.4 - deep freeze
+     */
     public static final MinecraftVersion v26_4 = new MinecraftVersion("26.4");
+
+    /**
+     * Version 26.3 - wilderness bound
+     */
     public static final MinecraftVersion v26_3 = new MinecraftVersion("26.3");
 
     /**
@@ -205,7 +212,7 @@ public final class MinecraftVersion implements Comparable<MinecraftVersion>, Ser
     /**
      * Regular expression used to parse version strings.
      */
-    private static final Pattern VERSION_PATTERN = Pattern.compile(".*\\(.*MC.\\s*([a-zA-z0-9\\-.]+).*");
+    private static final Pattern VERSION_PATTERN = Pattern.compile(".*\\(.*MC.\\s*([a-zA-Z0-9\\-.]+).*");
 
     /**
      * The current version of minecraft, lazy initialized by MinecraftVersion.currentVersion()

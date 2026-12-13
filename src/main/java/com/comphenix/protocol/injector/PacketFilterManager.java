@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 
 import org.bukkit.Location;
@@ -158,7 +159,7 @@ public class PacketFilterManager implements ListenerManager, InternalManager {
         
         // A monitor listener should never modify a packet/event so we can simply invoke monitor listeners
         // independently of our injector pipeline 
-        if (!filters) {
+        if (!filters && this.hasOutboundListenerFor(packet)) {
             this.runMonitorListeners(packet, () -> {
                 PacketEvent event = PacketEvent.fromServer(this, packet, marker, receiver, false);
                 this.outboundListeners.invoke(event, ListenerPriority.MONITOR);
@@ -215,7 +216,7 @@ public class PacketFilterManager implements ListenerManager, InternalManager {
 
             // Prevent possible de-sync if the packet was replaced by a listener.
             nmsPacket = event.getPacket().getHandle();
-        } else {
+        } else if (this.inboundListeners.containsPacketType(packet.getType())) {
             // A monitor listener should never modify a packet/event so we can simply invoke monitor listeners
             // independently of our injector pipeline 
             this.runMonitorListeners(packet, () -> {
@@ -426,13 +427,19 @@ public class PacketFilterManager implements ListenerManager, InternalManager {
             this.injected = true;
             this.networkManagerInjector.inject();
 
+            // Paper disables reconfiguration when any PlayerLoginEvent listener is registered.
+            if (!this.networkManagerInjector.isUsingPaperChannelInitializer()) {
+                manager.registerEvents(new Listener() {
+
+                    @EventHandler(priority = EventPriority.LOWEST)
+                    public void handleLogin(PlayerLoginEvent event) {
+                        networkManagerInjector.getInjector(event.getPlayer()).inject();
+                    }
+                }, plugin);
+            }
+
             // all listeners we need, this is a bit messy, but it makes the job correctly
             manager.registerEvents(new Listener() {
-
-                @EventHandler(priority = EventPriority.LOWEST)
-                public void handleLogin(PlayerLoginEvent event) {
-                	networkManagerInjector.getInjector(event.getPlayer()).inject();
-                }
 
                 @EventHandler(priority = EventPriority.LOWEST)
                 public void handleJoin(PlayerJoinEvent event) {
@@ -448,6 +455,9 @@ public class PacketFilterManager implements ListenerManager, InternalManager {
                 public void handlePluginUnload(PluginDisableEvent event) {
                     // don't do this for our plugin!
                     if (event.getPlugin() != PacketFilterManager.this.plugin) {
+                        // async handlers run on our own scheduler and keep their worker threads (and the plugin
+                        // class loader) alive unless they are cancelled here
+                        PacketFilterManager.this.asyncFilterManager.unregisterAsyncHandlers(event.getPlugin());
                         PacketFilterManager.this.removePacketListeners(event.getPlugin());
                     }
                 }
@@ -497,6 +507,11 @@ public class PacketFilterManager implements ListenerManager, InternalManager {
     }
 
     @Override
+    public boolean mayHaveOutboundListener(Class<?> packetClass) {
+        return this.outboundListeners.mayContainPacketClass(packetClass);
+    }
+
+    @Override
     public boolean hasMainThreadListener(PacketType packetType) {
         return this.mainThreadPacketTypes.contains(packetType);
     }
@@ -515,8 +530,47 @@ public class PacketFilterManager implements ListenerManager, InternalManager {
         }
     }
     
+    private boolean hasOutboundListenerFor(PacketContainer packet) {
+        if (this.outboundListeners.containsPacketType(packet.getType())) {
+            return true;
+        }
+
+        return this.anyBundleSubPacket(packet, subPacket -> this.outboundListeners.mayContainPacketClass(subPacket.getClass()));
+    }
+
     private boolean requiresMainThread(PacketContainer packet) {
-        return this.hasMainThreadListener(packet.getType()) && !this.server.isPrimaryThread();
+        if (this.server.isPrimaryThread()) {
+            return false;
+        }
+
+        if (this.hasMainThreadListener(packet.getType())) {
+            return true;
+        }
+
+        // the listeners of the packets inside a bundle are invoked as well, so they need the main thread too. The raw
+        // packets are inspected: wrapping all of them just to read their types is not needed for this check
+        return this.anyBundleSubPacket(packet, subPacket -> {
+            PacketType subPacketType = PacketRegistry.getPacketType(PacketType.Protocol.PLAY, subPacket.getClass());
+            return subPacketType != null && this.hasMainThreadListener(subPacketType);
+        });
+    }
+
+    private boolean anyBundleSubPacket(PacketContainer packet, Predicate<Object> predicate) {
+        if (packet.getType() != PacketType.Play.Server.BUNDLE) {
+            return false;
+        }
+
+        Iterable<?> subPackets = packet.getModifier().<Iterable<?>>withType(Iterable.class).readSafely(0);
+        if (subPackets == null) {
+            return false;
+        }
+
+        for (Object subPacket : subPackets) {
+            if (subPacket != null && predicate.test(subPacket)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void runMonitorListeners(PacketContainer packet, Runnable notifyMonitor) {

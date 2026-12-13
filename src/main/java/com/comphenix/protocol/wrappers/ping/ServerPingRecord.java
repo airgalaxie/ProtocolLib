@@ -59,12 +59,23 @@ public final class ServerPingRecord implements ServerPingImpl {
                 PLAYER_SAMPLE_CLASS = MinecraftReflection.getServerPingPlayerSampleClass();
                 SERVER_DATA_CLASS = MinecraftReflection.getServerPingServerDataClass();
 
-                Class<?> component = MinecraftReflection.getIChatBaseComponentClass();
-                PING_CTOR = Accessors.getConstructorAccessorOrNull(SERVER_PING, component,
-                        Optional.class, Optional.class, Optional.class, boolean.class, Optional.class);
-                if (PING_CTOR == null) {
-                    PING_CTOR = Accessors.getConstructorAccessor(SERVER_PING, component,
-                            Optional.class, Optional.class, Optional.class, boolean.class);
+                if (MinecraftVersion.v26_4.atOrAbove()) {
+                    PING_CTOR = Accessors.getConstructorAccessor(
+                            SERVER_PING,
+                            MinecraftReflection.getIChatBaseComponentClass(),
+                            Optional.class,
+                            Optional.class,
+                            Optional.class,
+                            boolean.class,
+                            Optional.class);
+                } else {
+                    PING_CTOR = Accessors.getConstructorAccessor(
+                            SERVER_PING,
+                            MinecraftReflection.getIChatBaseComponentClass(),
+                            Optional.class,
+                            Optional.class,
+                            Optional.class,
+                            boolean.class);
                 }
 
                 DATA_WRAPPER = AutoWrapper.wrap(ServerData.class, SERVER_DATA_CLASS);
@@ -180,9 +191,9 @@ public final class ServerPingRecord implements ServerPingImpl {
     private PlayerSample playerSample;
     private ServerData serverData;
     private Favicon favicon;
-    private Optional<?> contact = Optional.empty();
     private boolean enforceSafeChat;
     private boolean playersVisible = true;
+    private Optional<String> contact = Optional.empty();
 
     private static ServerData defaultData() {
         String name = MinecraftVersion.getCurrentVersion().toString();
@@ -216,7 +227,7 @@ public final class ServerPingRecord implements ServerPingImpl {
             throw new IllegalArgumentException("Expected handle of type " + SERVER_PING.getName() + " but got " + handle.getClass().getName());
         }
 
-        StructureModifier<Object> modifier = new StructureModifier<>(handle.getClass()).withTarget(handle);
+        StructureModifier<Object> modifier = StructureModifier.forClass(handle.getClass()).withTarget(handle);
         InternalStructure structure = new InternalStructure(handle, modifier);
 
         this.description = structure.getChatComponents().readSafely(0);
@@ -232,10 +243,13 @@ public final class ServerPingRecord implements ServerPingImpl {
         Optional<Object> faviconHandle = optionals.readSafely(2);
         this.favicon = faviconHandle.isPresent() ? FAVICON_WRAPPER.wrap(faviconHandle.get()) : defaultFavicon();
 
-        if (optionals.size() > 3) {
-            this.contact = optionals.read(3);
-        }
         this.enforceSafeChat = structure.getBooleans().readSafely(0);
+        if (MinecraftVersion.v26_4.atOrAbove()) {
+            Optional<String> contactHandle = structure
+                    .getOptionals(Converters.passthrough(String.class))
+                    .readSafely(3);
+            this.contact = contactHandle != null ? contactHandle : Optional.empty();
+        }
     }
 
     public ServerPingRecord() {
@@ -377,7 +391,7 @@ public final class ServerPingRecord implements ServerPingImpl {
         Optional<Object> versionHandle = Optional.ofNullable(serverData != null ? DATA_WRAPPER.unwrap(serverData) : null);
         Optional<Object> favHandle = Optional.ofNullable(favicon != null ? FAVICON_WRAPPER.unwrap(favicon) : null);
 
-        if (PING_CTOR.getConstructor().getParameterCount() == 6) {
+        if (MinecraftVersion.v26_4.atOrAbove()) {
             return PING_CTOR.invoke(descHandle, playersHandle, versionHandle, favHandle, enforceSafeChat, contact);
         }
         return PING_CTOR.invoke(descHandle, playersHandle, versionHandle, favHandle, enforceSafeChat);

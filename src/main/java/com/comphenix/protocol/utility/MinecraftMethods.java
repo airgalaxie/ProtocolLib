@@ -46,6 +46,8 @@ public final class MinecraftMethods {
     // For packet
     private volatile static MethodAccessor packetReadByteBuf;
     private volatile static MethodAccessor packetWriteByteBuf;
+    // the read method no longer exists since 1.18, so packetReadByteBuf alone can't tell if the lookup already ran
+    private volatile static boolean packetMethodsResolved;
 
     // Decorated PacketSerializer to identify methods
     private volatile static ConstructorAccessor decoratedDataSerializerAccessor;
@@ -57,21 +59,25 @@ public final class MinecraftMethods {
     }
     
     public static Function<ByteBuf, Object> getFriendlyBufBufConstructor() {
-    	if (friendlyBufBufConstructor == null) {
-    		Optional<Class<?>> registryByteBuf = MinecraftReflection.getRegistryFriendlyByteBufClass();
-    		
-    		if (registryByteBuf.isPresent()) {
-    			ConstructorAccessor accessor = Accessors.getConstructorAccessor(FuzzyReflection.fromClass(registryByteBuf.get()).getConstructor(FuzzyMethodContract.newBuilder()
-    					.parameterDerivedOf(ByteBuf.class)
-    					.parameterDerivedOf(MinecraftReflection.getRegistryAccessClass())
-    					.build()));
-    			friendlyBufBufConstructor = (byteBuf) -> accessor.invoke(byteBuf, MinecraftRegistryAccess.get());
-    		} else {
-    			ConstructorAccessor accessor = Accessors.getConstructorAccessor(MinecraftReflection.getPacketDataSerializerClass(), ByteBuf.class);
-    			friendlyBufBufConstructor = (byteBuf) -> accessor.invoke(byteBuf);
-    		}
-    	}
-    	return friendlyBufBufConstructor;
+        if (friendlyBufBufConstructor == null) {
+            Optional<Class<?>> registryByteBuf = MinecraftReflection.getRegistryFriendlyByteBufClass();
+
+            if (registryByteBuf.isPresent()) {
+                ConstructorAccessor accessor = Accessors.getConstructorAccessor(
+                        FuzzyReflection.fromClass(registryByteBuf.get()).getConstructor(
+                                FuzzyMethodContract.newBuilder()
+                                        .parameterExactType(ByteBuf.class, 0)
+                                        .parameterExactType(MinecraftReflection.getRegistryAccessClass(), 1)
+                                        .build()));
+                friendlyBufBufConstructor = byteBuf -> accessor.invoke(byteBuf, MinecraftRegistryAccess.get());
+            } else {
+                ConstructorAccessor accessor = Accessors.getConstructorAccessor(
+                        MinecraftReflection.getPacketDataSerializerClass(),
+                        ByteBuf.class);
+                friendlyBufBufConstructor = byteBuf -> accessor.invoke(byteBuf);
+            }
+        }
+        return friendlyBufBufConstructor;
     }
 
     /**
@@ -255,7 +261,7 @@ public final class MinecraftMethods {
         }
 
         // Initialize the methods
-        if (packetReadByteBuf == null || packetWriteByteBuf == null) {
+        if (!packetMethodsResolved) {
             // setups a decorated PacketDataSerializer which we can use to identity read/write methods in the packet class
             if (decoratedDataSerializerAccessor == null) {
                 decoratedDataSerializerAccessor = Accessors.getConstructorAccessor(setupProxyConstructor());
@@ -294,6 +300,8 @@ public final class MinecraftMethods {
             if (packetWriteByteBuf == null) {
                 throw new IllegalStateException("Unable to find Packet.write(PacketDataSerializer)");
             }
+
+            packetMethodsResolved = true;
         }
     }
 

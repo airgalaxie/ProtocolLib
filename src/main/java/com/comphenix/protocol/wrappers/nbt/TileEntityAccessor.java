@@ -111,11 +111,12 @@ class TileEntityAccessor<T extends BlockState> {
         
         if (USE_HOLDER_LOOKUP) {
             Class<?> holderLookup = MinecraftVersion.v26_4.atOrAbove()
-                    ? MinecraftReflection.getMinecraftClass("core.HolderGetter$Provider")
+                    ? MinecraftReflection.getHolderGetterProviderClass()
                     : MinecraftReflection.getHolderLookupProviderClass();
 
             FuzzyReflection fuzzy = FuzzyReflection.fromClass(tileEntityClass, false);
-            // should be equiv. to `CompoundTag saveWithFullMetadata(HolderLookup.Provider)`
+            // should be equiv. to `CompoundTag saveWithFullMetadata(HolderLookup.Provider)` before 26.4
+            // and `CompoundTag saveWithFullMetadata(HolderGetter.Provider)` since 26.4
             writeCompound = Accessors.getMethodAccessor(fuzzy.getMethod(
                     FuzzyMethodContract.newBuilder()
                             .banModifier(Modifier.STATIC)

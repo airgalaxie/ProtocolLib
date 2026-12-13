@@ -3,13 +3,16 @@ package com.comphenix.protocol.injector.netty.channel;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.net.SocketAddress;
+import java.util.Collections;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
-import java.util.WeakHashMap;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -31,13 +34,17 @@ import com.comphenix.protocol.injector.netty.WirePacket;
 import com.comphenix.protocol.injector.packet.PacketRegistry;
 import com.comphenix.protocol.injector.temporary.TemporaryPlayer;
 import com.comphenix.protocol.reflect.FuzzyReflection;
+import com.comphenix.protocol.reflect.StructureModifier;
 import com.comphenix.protocol.reflect.accessors.Accessors;
 import com.comphenix.protocol.reflect.accessors.FieldAccessor;
 import com.comphenix.protocol.reflect.fuzzy.FuzzyFieldContract;
 import com.comphenix.protocol.utility.MinecraftProtocolVersion;
 import com.comphenix.protocol.utility.MinecraftReflection;
 import com.comphenix.protocol.utility.MinecraftVersion;
+import com.comphenix.protocol.utility.MinecraftFields;
+import com.comphenix.protocol.utility.Util;
 import com.comphenix.protocol.wrappers.WrappedGameProfile;
+import com.google.common.collect.MapMaker;
 
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
@@ -72,6 +79,27 @@ public class NettyChannelInjector implements Injector {
         return channel.attr(INJECTOR).get();
     }
 
+    // channel field accessor per network manager class, resolved once instead of for every connection
+    private static final Map<Class<?>, FieldAccessor> CHANNEL_ACCESSORS = new ConcurrentHashMap<>();
+
+    static FieldAccessor getChannelAccessor(Class<?> networkManagerClass) {
+        FieldAccessor accessor = CHANNEL_ACCESSORS.get(networkManagerClass);
+        if (accessor == null) {
+            Field channelField = FuzzyReflection.fromClass(networkManagerClass, true).getField(FuzzyFieldContract.newBuilder()
+                    .typeExact(Channel.class)
+                    .banModifier(Modifier.STATIC)
+                    .build());
+            accessor = Accessors.getFieldAccessor(channelField);
+            if (Util.isLoadedByProtocolLibOrParent(networkManagerClass)) {
+                FieldAccessor existing = CHANNEL_ACCESSORS.putIfAbsent(networkManagerClass, accessor);
+                if (existing != null) {
+                    accessor = existing;
+                }
+            }
+        }
+        return accessor;
+    }
+
     private static String getRandomKey() {
         return "ProtocolLib-" + ThreadLocalRandom.current().nextLong();
     }
@@ -89,9 +117,11 @@ public class NettyChannelInjector implements Injector {
 
     private final FieldAccessor channelField;
 
-    // packet marking
-    private final Map<Object, NetworkMarker> savedMarkers = new WeakHashMap<>(16, 0.9f);
-    private final Set<Object> skippedPackets = ConcurrentHashMap.newKeySet();
+    // packet marking. Both are written from plugin threads and read from the event loop, so they must be thread-safe.
+    // They compare packets by identity: record packets implement equals/hashCode over their whole content, which is
+    // expensive and would match a different packet with the same content.
+    private final Map<Object, NetworkMarker> savedMarkers = new MapMaker().weakKeys().makeMap();
+    private final Set<Object> skippedPackets = Collections.newSetFromMap(new MapMaker().weakKeys().makeMap());
     protected final ThreadLocal<Boolean> processedPackets = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     // status of this injector
@@ -100,10 +130,17 @@ public class NettyChannelInjector implements Injector {
 
     // information about the player belonging to this injector
     private String playerName;
+    private UUID playerUniqueId;
     private Player player;
 
     // lazy initialized fields, if we don't need them we don't bother about them
     private volatile InboundProtocolReader inboundProtocolReader;
+
+    // last resolved protocol per direction, avoids walking the pipeline for every packet
+    private final ChannelProtocolUtil.ProtocolCache protocolCache = new ChannelProtocolUtil.ProtocolCache();
+
+    // accessor for the sub packets of a bundle packet (1.19.4+), lazily resolved
+    private static volatile FieldAccessor bundlePacketsAccessor;
 
     public NettyChannelInjector(
             Player player,
@@ -115,6 +152,10 @@ public class NettyChannelInjector implements Injector {
     ) {
         // bukkit stuff
         this.player = player;
+        if (player != null && !(player instanceof TemporaryPlayer)) {
+            this.playerName = player.getName();
+            this.playerUniqueId = player.getUniqueId();
+        }
 
         // protocol lib stuff
         this.errorReporter = errorReporter;
@@ -131,12 +172,8 @@ public class NettyChannelInjector implements Injector {
         this.channel.attr(INJECTOR).set(this);
 
         // read the channel field from the network manager given to this method
-        // we re-read this field every time as plugins/spigot forks might give us different network manager types
-        Field channelField = FuzzyReflection.fromObject(networkManager, true).getField(FuzzyFieldContract.newBuilder()
-                .typeExact(Channel.class)
-                .banModifier(Modifier.STATIC)
-                .build());
-        this.channelField = Accessors.getFieldAccessor(channelField);
+        // resolved per class as plugins/spigot forks might give us different network manager types
+        this.channelField = getChannelAccessor(networkManager.getClass());
 
         // hook here into the close future to be 100% sure that this injector gets closed when the channel we wrap gets closed
         // normally we listen to the disconnect event, but there is a very small period of time, between the login and actual
@@ -174,9 +211,9 @@ public class NettyChannelInjector implements Injector {
         // jumps from event loop to minecraft main thread in order to process packets in
         // main thread
         Object networkManangerChannel = this.channelField.get(this.networkManager);
-        if (!(networkManangerChannel instanceof NettyChannelProxy)) {
+        if (!LegacyNettyChannelProxy.isChannelProxy(networkManangerChannel)) {
             EventLoop proxyEventLoop = new NettyEventLoopProxy(this.channel.eventLoop(), this);
-            Channel proxyChannel = new NettyChannelProxy(this.channel, proxyEventLoop, this);
+            Channel proxyChannel = LegacyNettyChannelProxy.createChannelProxy(this.channel, proxyEventLoop, this);
             this.channelField.set(this.networkManager, proxyChannel);
         }
 
@@ -338,7 +375,7 @@ public class NettyChannelInjector implements Injector {
 
     @Override
     public Protocol getCurrentProtocol(PacketType.Sender sender) {
-        return ChannelProtocolUtil.PROTOCOL_RESOLVER.apply(this.channel, sender);
+        return ChannelProtocolUtil.getProtocol(this.channel, sender, this.protocolCache);
     }
 
     @Override
@@ -349,9 +386,9 @@ public class NettyChannelInjector implements Injector {
         }
 
         // check if the name of the player is already known to the injector
-        if (this.playerName != null) {
+        if (this.playerName != null && this.networkManager != null) {
             Player bukkitPlayer = Bukkit.getPlayerExact(this.playerName);
-            if (bukkitPlayer != null) {
+            if (bukkitPlayer != null && MinecraftFields.getNetworkManager(bukkitPlayer) == this.networkManager) {
                 this.player = bukkitPlayer;
                 this.injectionFactory.cacheInjector(this.player, this);
             }
@@ -362,11 +399,22 @@ public class NettyChannelInjector implements Injector {
     }
 
     @Override
+    public String getPlayerName() {
+        return this.playerName;
+    }
+
+    @Override
+    public UUID getPlayerUniqueId() {
+        return this.playerUniqueId;
+    }
+
+    @Override
     public void setPlayer(Player player) {
         this.injectionFactory.invalidate(this.player, this.playerName);
 
         this.player = player;
         this.playerName = player.getName();
+        this.playerUniqueId = player.getUniqueId();
 
         this.injectionFactory.cacheInjector(player, this);
         this.injectionFactory.cacheInjector(player.getName(), this);
@@ -421,13 +469,18 @@ public class NettyChannelInjector implements Injector {
         // process login packets for the player name
         if (packet.getType() == PacketType.Login.Client.START) {
             String username;
+            UUID uniqueId;
             if (MinecraftVersion.WILD_UPDATE.atOrAbove()) {
                 // 1.19 replaced the gameprofile with username and uuid field
                 username = packet.getStrings().readSafely(0);
+                uniqueId = readLoginUniqueId(packet);
             } else {
                 WrappedGameProfile profile = packet.getGameProfiles().readSafely(0);
                 username = profile != null ? profile.getName() : null;
+                uniqueId = profile != null ? profile.getUUID() : null;
             }
+
+            this.playerUniqueId = uniqueId;
 
             if (username != null) {
                 this.playerName = username;
@@ -441,6 +494,22 @@ public class NettyChannelInjector implements Injector {
         } else {
             ctx.fireChannelRead(packet.getHandle());
         }
+    }
+
+    private static UUID readLoginUniqueId(PacketContainer packet) {
+        UUID uniqueId = packet.getUUIDs().readSafely(0);
+        if (uniqueId != null) {
+            return uniqueId;
+        }
+
+        StructureModifier<Optional> optionals = packet.getModifier().withType(Optional.class);
+        for (int i = 0; i < optionals.size(); i++) {
+            Optional<?> optional = optionals.readSafely(i);
+            if (optional != null && optional.orElse(null) instanceof UUID optionalUniqueId) {
+                return optionalUniqueId;
+            }
+        }
+        return null;
     }
 
     private void processInboundInternal(ChannelHandlerContext ctx, PacketContainer packetContainer) {
@@ -499,6 +568,19 @@ public class NettyChannelInjector implements Injector {
             return action;
         }
 
+        // fast path: skip the protocol lookup when no listener can be interested in the packet. The class check is a
+        // superset of the packet type check below, so this never skips a packet that has listeners.
+        if (marker == null) {
+            Class<?> packetClass = packet.getClass();
+            if (MinecraftReflection.isBundlePacket(packetClass)) {
+                if (!this.bundleMayHaveListener(packet)) {
+                    return action;
+                }
+            } else if (!this.listenerManager.mayHaveOutboundListener(packetClass)) {
+                return action;
+            }
+        }
+
         PacketType.Protocol protocol = this.getCurrentProtocol(PacketType.Sender.SERVER);
         if (protocol == Protocol.UNKNOWN) {
             ProtocolLogger.debug("skipping unknown outbound protocol for {0}", packet.getClass());
@@ -516,15 +598,16 @@ public class NettyChannelInjector implements Injector {
             return action;
         }
 
+        PacketContainer packetContainer = new PacketContainer(packetType, packet);
+
         // ensure that we are on the main thread if we need to
-        if (this.listenerManager.hasMainThreadListener(packetType) && !Bukkit.isPrimaryThread()) {
+        if (!Bukkit.isPrimaryThread() && hasMainThreadListener(this.listenerManager, protocol, packetContainer)) {
             // not on the main thread but we are required to be - re-schedule the packet on the main thread
-            ProtocolLibrary.getScheduler().runTask(() -> this.sendClientboundPacket(packet, null, true));
+            ProtocolLibrary.getScheduler().runTask(() -> this.sendClientboundPacket(packet, marker, true));
             return null;
         }
 
         // create event and invoke listeners
-        PacketContainer packetContainer = new PacketContainer(packetType, packet);
         PacketEvent event = PacketEvent.fromServer(this, packetContainer, marker, this.player);
         this.listenerManager.invokeOutboundPacketListeners(event);
 
@@ -552,6 +635,128 @@ public class NettyChannelInjector implements Injector {
 
         // return null if the event was cancelled to schedule a no-op event
         return null;
+    }
+
+    /**
+     * Checks if a listener may be interested in the given bundle packet: either the bundle itself or one of the packets
+     * inside of it has listeners.
+     *
+     * @param bundle the bundle packet.
+     * @return false if the bundle and all of its packets can be sent without invoking any listener.
+     */
+    private boolean bundleMayHaveListener(Object bundle) {
+        if (this.listenerManager.hasOutboundListener(PacketType.Play.Server.BUNDLE)) {
+            return true;
+        }
+
+        Iterable<?> subPackets;
+        try {
+            FieldAccessor accessor = bundlePacketsAccessor;
+            if (accessor == null) {
+                // the packet list is a private field of the BundlePacket superclass
+                Field packetsField = FuzzyReflection.fromClass(bundle.getClass(), true)
+                        .getDeclaredFields(Object.class)
+                        .stream()
+                        .filter(field -> !Modifier.isStatic(field.getModifiers()))
+                        .filter(field -> Iterable.class.isAssignableFrom(field.getType()))
+                        .findFirst()
+                        .orElseThrow(() -> new IllegalStateException("No packet list in " + bundle.getClass()));
+                accessor = Accessors.getFieldAccessor(packetsField);
+                bundlePacketsAccessor = accessor;
+            }
+            subPackets = (Iterable<?>) accessor.get(bundle);
+        } catch (RuntimeException exception) {
+            // unable to inspect the bundle, process it the regular way
+            return true;
+        }
+
+        if (subPackets == null) {
+            return false;
+        }
+
+        for (Object subPacket : subPackets) {
+            if (subPacket != null && this.listenerManager.mayHaveOutboundListener(subPacket.getClass())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Checks if the given message written to the channel proxy must be passed to {@link #processOutbound(Object)}.
+     * Used by the channel proxies, kept here so that the netty 4.0 proxy does not need to load the regular one.
+     *
+     * @param msg the message that is written.
+     * @return true if the message is a packet that was not processed yet.
+     */
+    boolean isPacketEventCallNeeded(Object msg) {
+        if (MinecraftReflection.isPacketClass(msg)) {
+            // check if any packet was marked as processed before during the current execution
+            // then reset the thread local as there will always be only one packet per write op (if needed)
+            Boolean hasProcessedPacket = this.processedPackets.get();
+            if (hasProcessedPacket == Boolean.TRUE) {
+                // at least one packet was processed before, so no need for us to process as well
+                this.processedPackets.set(Boolean.FALSE);
+                return false;
+            } else {
+                // no packet was processed in the current context, we need to process
+                return true;
+            }
+        } else {
+            // not a packet, just ignore
+            return false;
+        }
+    }
+
+    /**
+     * Processes an outbound packet written directly to the channel proxy.
+     *
+     * @param packet                the packet.
+     * @param delegateActionHandler writes the (possibly replaced) packet to the real channel.
+     */
+    void processPacketOutbound(Object packet, Consumer<Object> delegateActionHandler) {
+        Runnable action = this.processOutbound(() -> delegateActionHandler.accept(packet));
+        if (action != null) {
+            action.run();
+        }
+    }
+
+    /**
+     * Checks if a listener that must be called on the main thread is going to be invoked for the given outbound packet.
+     * The packets inside a bundle are posted to their listeners together with the bundle, so their listeners count for
+     * the bundle as well.
+     *
+     * @param listenerManager the listener manager holding the registered listeners.
+     * @param protocol        the current outbound protocol of the connection.
+     * @param packet          the outbound packet.
+     * @return true if the packet must be processed on the main thread, false otherwise.
+     */
+    static boolean hasMainThreadListener(ListenerManager listenerManager, Protocol protocol, PacketContainer packet) {
+        if (listenerManager.hasMainThreadListener(packet.getType())) {
+            return true;
+        }
+
+        if (packet.getType() != PacketType.Play.Server.BUNDLE) {
+            return false;
+        }
+
+        Iterable<?> subPackets = packet.getModifier().<Iterable<?>>withType(Iterable.class).readSafely(0);
+        if (subPackets == null) {
+            return false;
+        }
+
+        for (Object subPacket : subPackets) {
+            if (subPacket == null) {
+                continue;
+            }
+
+            PacketType subPacketType = PacketRegistry.getPacketType(protocol, subPacket.getClass());
+            if (subPacketType != null && listenerManager.hasMainThreadListener(subPacketType)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     @SuppressWarnings("unchecked")

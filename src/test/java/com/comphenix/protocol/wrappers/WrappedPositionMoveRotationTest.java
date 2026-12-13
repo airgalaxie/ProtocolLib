@@ -1,5 +1,7 @@
 package com.comphenix.protocol.wrappers;
 
+import java.util.List;
+
 import com.comphenix.protocol.BukkitInitialization;
 import com.comphenix.protocol.PacketType;
 import com.comphenix.protocol.events.PacketContainer;
@@ -41,8 +43,8 @@ public class WrappedPositionMoveRotationTest {
     }
 
     @Test
-    public void testEntityPositionSyncPacket() {
-        PacketContainer packet = new PacketContainer(PacketType.Play.Server.ENTITY_POSITION_SYNC);
+    public void testPlayerPositionPacket() {
+        PacketContainer packet = new PacketContainer(PacketType.Play.Server.POSITION);
 
         Vector position = new Vector(10.0, 70.0, -5.0);
         Vector delta = new Vector(0.0, 0.0, 0.0);
@@ -66,6 +68,44 @@ public class WrappedPositionMoveRotationTest {
 
         assertEquals(yRot, result.getYRot(), 1e-6f);
         assertEquals(xRot, result.getXRot(), 1e-6f);
+    }
+
+    @Test
+    public void testEntityPositionSyncLegacyView() {
+        PacketContainer packet = new PacketContainer(PacketType.Play.Server.ENTITY_POSITION_SYNC);
+        packet.getIntegers().write(0, 42);
+        packet.getBooleans().write(0, true);
+        packet.getFloat().write(2, 75f);
+        Vector end = new Vector(2, 64, 3);
+        WrappedPositionPath path = WrappedPositionPath.stepped(List.of(
+                new WrappedPositionPath.Step(new Vector(1, 64, 3), 1), new WrappedPositionPath.Step(end, 2)));
+        packet.getPositionPaths().write(0, path);
+
+        var modifier = packet.getPositionMoveRotation();
+        assertEquals(1, modifier.size());
+        assertEquals(1, modifier.getFields().size());
+        assertSame(packet.getHandle(), modifier.getTarget());
+        assertEquals(modifier.getFieldType(), modifier.getField(0).getType());
+        assertEquals(modifier.getField(0), modifier.getFields().get(0).getField());
+        assertNull(modifier.readSafely(1));
+        assertDoesNotThrow(() -> modifier.writeSafely(1, null));
+        assertDoesNotThrow(modifier::writeDefaults);
+        assertEquals(end, modifier.read(0).getPosition());
+        assertEquals(new Vector(), modifier.read(0).getDeltaMovement());
+        modifier.write(0, WrappedPositionMoveRotation.create(end, new Vector(), 90f, -10f));
+        assertEquals(path, packet.getPositionPaths().read(0));
+        assertEquals(90f, packet.getFloat().read(0));
+        assertEquals(-10f, packet.getFloat().read(1));
+        assertEquals(75f, packet.getFloat().read(2));
+        assertTrue(packet.getBooleans().read(0));
+        assertEquals(42, packet.getIntegers().read(0));
+
+        PacketContainer other = new PacketContainer(PacketType.Play.Server.ENTITY_POSITION_SYNC);
+        modifier.withTarget(other.getHandle()).write(0,
+                WrappedPositionMoveRotation.create(new Vector(7, 8, 9), new Vector(), 30f, 60f));
+        assertEquals(new Vector(7, 8, 9), other.getPositionPaths().read(0).getEndPosition());
+        assertEquals(30f, other.getPositionMoveRotation().read(0).getYRot());
+        assertEquals(path, packet.getPositionPaths().read(0));
     }
 
     @Test

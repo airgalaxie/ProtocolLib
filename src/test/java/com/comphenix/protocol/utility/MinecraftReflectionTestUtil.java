@@ -1,8 +1,10 @@
 package com.comphenix.protocol.utility;
 
+import net.minecraft.SharedConstants;
+
 public class MinecraftReflectionTestUtil {
 
-    public static final String RELEASE_TARGET = org.bukkit.craftbukkit.util.Versioning.getBukkitVersion().split("-")[0];
+    public static final String RELEASE_TARGET = SharedConstants.getCurrentVersion().name();
     public static final String NMS = "net.minecraft";
     public static final String OBC = "org.bukkit.craftbukkit";
 

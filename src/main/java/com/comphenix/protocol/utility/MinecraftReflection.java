@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.regex.Matcher;
@@ -76,7 +77,7 @@ public final class MinecraftReflection {
     private static final Pattern PACKAGE_VERSION_MATCHER = Pattern.compile(".*\\.(v\\d+_\\d+_\\w*\\d+)");
 
     // Cache of getBukkitEntity
-    private static final Map<Class<?>, MethodAccessor> BUKKIT_ENTITY_CACHE = new HashMap<>();
+    private static final Map<Class<?>, MethodAccessor> BUKKIT_ENTITY_CACHE = new ConcurrentHashMap<>();
 
     /**
      * The Entity package in Forge 1.5.2
@@ -627,8 +628,18 @@ public final class MinecraftReflection {
      * @return The packet class.
      */
     public static Class<?> getPacketClass() {
-        return getMinecraftClass("network.protocol.Packet", "Packet");
+        // called multiple times for every packet, avoid the name based lookup after the first call
+        Class<?> packetClass = cachedPacketClass;
+        if (packetClass == null) {
+            packetClass = getMinecraftClass("network.protocol.Packet", "Packet");
+            cachedPacketClass = packetClass;
+        }
+        return packetClass;
     }
+
+    private static volatile Class<?> cachedPacketClass;
+    private static volatile Optional<Class<?>> cachedPackedBundlePacketClass;
+    private static volatile Optional<Class<?>> cachedBundleDelimiterClass;
 
     public static Class<?> getByteBufClass() {
         return getClass("io.netty.buffer.ByteBuf");
@@ -653,11 +664,17 @@ public final class MinecraftReflection {
     }
 
     public static Optional<Class<?>> getPackedBundlePacketClass() {
-        return getOptionalNMS("network.protocol.game.ClientboundBundlePacket", "ClientboundBundlePacket");
+        Optional<Class<?>> bundleClass = cachedPackedBundlePacketClass;
+        if (bundleClass == null) {
+            bundleClass = getOptionalNMS("network.protocol.game.ClientboundBundlePacket", "ClientboundBundlePacket");
+            cachedPackedBundlePacketClass = bundleClass;
+        }
+        return bundleClass;
     }
 
     public static boolean isBundlePacket(Class<?> packetClass) {
-        return Optionals.Equals(getPackedBundlePacketClass(), packetClass);
+        Class<?> bundleClass = getPackedBundlePacketClass().orElse(null);
+        return bundleClass != null && bundleClass.equals(packetClass);
     }
 
     public static boolean isBundleDelimiter(Class<?> packetClass) {
@@ -666,7 +683,13 @@ public final class MinecraftReflection {
     }
 
     public static Optional<Class<?>> getBundleDelimiterClass() {
-        return getOptionalNMS("network.protocol.BundleDelimiterPacket","BundleDelimiterPacket");
+        // checked for every new packet, avoid the name based lookup after the first call
+        Optional<Class<?>> delimiterClass = cachedBundleDelimiterClass;
+        if (delimiterClass == null) {
+            delimiterClass = getOptionalNMS("network.protocol.BundleDelimiterPacket","BundleDelimiterPacket");
+            cachedBundleDelimiterClass = delimiterClass;
+        }
+        return delimiterClass;
     }
 
     public static Class<?> getIChatBaseComponentArrayClass() {
@@ -926,6 +949,10 @@ public final class MinecraftReflection {
 
     public static Class<?> getMobEffectListClass() {
         return getMinecraftClass("world.effect.MobEffectList", "MobEffectList", "world.effect.MobEffect", "world.effect.MobEffects");
+    }
+
+    public static Class<?> getDamageTypeClass() {
+        return getMinecraftClass("world.damagesource.DamageType");
     }
 
     public static Class<?> getSoundEffectClass() {
@@ -1426,8 +1453,13 @@ public final class MinecraftReflection {
             try {
                 Method asMirrorMethod = getCraftItemStackClass().getMethod("asCraftMirror", getItemStackClass());
                 asCraftMirror = Accessors.getMethodAccessor(asMirrorMethod);
-            } catch (ReflectiveOperationException ex) {
-                throw new RuntimeException("Failed to obtain CraftItemStack.asCraftMirror", ex);
+            } catch (ReflectiveOperationException ex1) {
+                try {
+                    Method asMirrorMethod = getCraftItemStackClass().getMethod("asBukkitMirror", getItemStackClass());
+                    asCraftMirror = Accessors.getMethodAccessor(asMirrorMethod);
+                } catch (ReflectiveOperationException ex2) {
+                    throw new RuntimeException("Failed to obtain CraftItemStack.asCraftMirror", ex2);
+                }
             }
         }
 
@@ -1713,7 +1745,7 @@ public final class MinecraftReflection {
     }
 
     public static Class<?> getSectionPosition() {
-        return getMinecraftClass("core.SectionPosition", "core.SectionPos", "SectionPosition");
+        return getSectionPositionClass();
     }
 
     public static Class<?> getChunkProviderServer() {
@@ -1744,22 +1776,16 @@ public final class MinecraftReflection {
         return getMinecraftClass("network.chat.MessageSignature");
     }
 
-    // 26.4 removed SaltSignaturePair. Keep standalone wrapper conversions usable
-    // without matching any unrelated packet fields.
-    private static final class LegacySaltedSignature {
-        private long salt;
-        private byte[] signature;
-
-        private LegacySaltedSignature(long salt, byte[] signature) {
-            this.salt = salt;
-            this.signature = signature;
-        }
-    }
-
+    /**
+     * Retrieve the NMS salted signature class, or {@code null} when the type is absent.
+     *
+     * @return the salted signature class, or {@code null} since Minecraft 26.4
+     */
     public static Class<?> getSaltedSignatureClass() {
         if (MinecraftVersion.v26_4.atOrAbove()) {
-            return LegacySaltedSignature.class;
+            return null;
         }
+
         try {
             return getMinecraftClass("SaltedSignature");
         } catch (RuntimeException runtimeException) {
@@ -1907,6 +1933,10 @@ public final class MinecraftReflection {
         return getMinecraftClass("core.HolderLookup$a" /* Spigot Mappings */, "core.HolderLookup$Provider" /* Mojang Mappings */);
     }
 
+    public static Class<?> getHolderGetterProviderClass() {
+        return getMinecraftClass("core.HolderGetter$a" /* Spigot Mappings */, "core.HolderGetter$Provider" /* Mojang Mappings */);
+    }
+
     public static Class<?> getRegistryAccessClass() {
         return getMinecraftClass("core.IRegistryCustom" /* Spigot Mappings */, "core.RegistryAccess" /* Mojang Mappings */);
     }
@@ -1947,5 +1977,23 @@ public final class MinecraftReflection {
      */
     public static Class<?> getPositionMoveRotationClass() {
         return getMinecraftClass("world.entity.PositionMoveRotation");
+    }
+
+    /**
+     * Retrieves the VecDelta class (since 26.3).
+     *
+     * @return The VecDelta class.
+     */
+    public static Optional<Class<?>> getVecDeltaClass() {
+        return getOptionalNMS("network.protocol.game.VecDelta");
+    }
+
+    /**
+     * Retrieves the PositionPath class (since 26.3).
+     *
+     * @return The PositionPath class.
+     */
+    public static Optional<Class<?>> getPositionPathClass() {
+        return getOptionalNMS("world.entity.PositionPath");
     }
 }

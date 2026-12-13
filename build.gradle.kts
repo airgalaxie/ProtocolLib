@@ -1,10 +1,9 @@
-import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.gradle.api.attributes.java.TargetJvmVersion
 
 plugins {
     `java-library`
     `maven-publish`
     signing
-    id("com.gradleup.shadow") version "9.6.1"
     id("io.github.patrick.remapper") version "1.4.3"
     id("com.vanniktech.maven.publish") version "0.36.0"
 }
@@ -12,11 +11,12 @@ plugins {
 group = "net.dmulloy2"
 description = "Provides access to the Minecraft protocol"
 
-val mcVersion = providers.gradleProperty("mcVersion").getOrElse("26.4")
+val mcVersion: String by project
 val isSnapshot = version.toString().endsWith("-SNAPSHOT")
 val isJitPack = System.getenv("JITPACK")?.equals("true", ignoreCase = true) ?: false
 val commitHash = System.getenv("COMMIT_SHA") ?: ""
 val isCI = commitHash.isNotEmpty()
+val includeSpigot = findProject(":spigot") != null
 
 repositories {
     if (!isCI) {
@@ -45,74 +45,46 @@ repositories {
 
 dependencies {
     implementation("net.bytebuddy:byte-buddy:1.18.2")
-    compileOnly("com.google.code.findbugs:jsr305:3.0.2")
-    testCompileOnly("com.google.code.findbugs:jsr305:3.0.2")
     compileOnly("org.spigotmc:spigot-api:${mcVersion}-R0.1-SNAPSHOT")
-    compileOnly("org.spigotmc:spigot:${mcVersion}-R0.1-SNAPSHOT")//:remapped-mojang")
-    // Spigot supplies the matching Netty modules for each server version.
+    compileOnly("com.mojang:authlib:13.0.85")
+    compileOnly("com.mojang:datafixerupper:11.0.22")
+    compileOnly("com.google.code.findbugs:jsr305:3.0.2")
+    compileOnly("io.netty:netty-all:4.2.16.Final")
     compileOnly("net.kyori:adventure-text-serializer-gson:4.25.0")
     compileOnly("com.googlecode.json-simple:json-simple:1.1.1")
+    compileOnly("commons-lang:commons-lang:2.6")
+}
 
-    testImplementation("org.junit.jupiter:junit-jupiter-engine:6.0.1")
-    testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:6.0.1")
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.0.1")
-    testImplementation("org.mockito:mockito-core:5.21.0")
-    testImplementation("org.spigotmc:spigot:${mcVersion}-R0.1-SNAPSHOT")//:remapped-mojang")
-    testImplementation("net.kyori:adventure-text-serializer-gson:4.25.0")
-    testImplementation("net.kyori:adventure-text-serializer-plain:4.25.0")
+configurations.compileClasspath {
+    attributes {
+        attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25)
+    }
 }
 
 java {
-    // sourceCompatibility = JavaVersion.VERSION_25
-    // targetCompatibility = JavaVersion.VERSION_25
-
     toolchain {
         languageVersion.set(JavaLanguageVersion.of(25))
     }
 }
 
-tasks {
-    processResources {
-        val fullVersion = if (isSnapshot && isCI) "${version}-${commitHash.take(7)}" else version
-
-        eachFile {
-            expand("version" to fullVersion)
-        }
-    }
-
+sourceSets {
     test {
-        useJUnitPlatform()
-        testLogging {
-            exceptionFormat = TestExceptionFormat.FULL
-        }
+        java.setSrcDirs(emptyList<String>())
+        resources.setSrcDirs(emptyList<String>())
+    }
+}
+
+tasks {
+    test {
+        dependsOn(":paper:test")
     }
 
-    shadowJar {
-        dependencies {
-            include(dependency("net.bytebuddy:byte-buddy:.*"))
+    check {
+        dependsOn(":paper:check")
+        if (includeSpigot) {
+            dependsOn(":spigot:check")
         }
-        relocate("net.bytebuddy", "com.comphenix.net.bytebuddy")
-
-        manifest {
-            attributes(
-                "paperweight-mappings-namespace" to "mojang"
-            )
-        }
-
-        archiveFileName = "ProtocolLib.jar"
     }
-
-    /*remap {
-        dependsOn("shadowJar")
-
-        inputTask.set(getByName<ShadowJar>("shadowJar"))
-        version.set(mcVersion)
-        action.set(RemapTask.Action.MOJANG_TO_SPIGOT)
-    }
-
-    assemble {
-        dependsOn("remap")
-    }*/
 
     javadoc {
         options.encoding = "UTF-8"
@@ -120,6 +92,16 @@ tasks {
 
     compileJava {
         options.encoding = "UTF-8"
+        options.release.set(17)
+    }
+}
+
+tasks.register("shadowJar") {
+    group = "build"
+    description = "Builds the enabled plugin distributions."
+    dependsOn(":paper:shadowJar")
+    if (includeSpigot) {
+        dependsOn(":spigot:shadowJar")
     }
 }
 

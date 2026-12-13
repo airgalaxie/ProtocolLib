@@ -6,6 +6,8 @@ import com.mojang.authlib.GameProfile;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentSerialization;
+import net.minecraft.network.protocol.BundleDelimiterPacket;
+import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.status.ServerStatus;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -119,10 +121,10 @@ public class MinecraftReflectionTest {
 
     @Test
     public void testLoginSignature() {
-        Class<?> type = MinecraftReflection.getSaltedSignatureClass();
-        assertNotNull(type);
-        if (!MinecraftVersion.v26_4.atOrAbove()) {
-            assertEquals("net.minecraft.util.Crypt$SaltSignaturePair", type.getName());
+        if (MinecraftVersion.v26_4.atOrAbove()) {
+            assertNull(MinecraftReflection.getSaltedSignatureClass());
+        } else {
+            assertNotNull(MinecraftReflection.getSaltedSignatureClass());
         }
     }
 
@@ -134,12 +136,36 @@ public class MinecraftReflectionTest {
 
         // The NMS handle for CraftItemStack is null with Material.AIR, make sure it is handled correctly
         assertNotNull(
-                MinecraftReflection.getMinecraftItemStack(CraftItemStack.asCraftCopy(new ItemStack(Material.AIR))));
+                MinecraftReflection.getMinecraftItemStack(CraftItemStack.getCraftStack(new ItemStack(Material.AIR))));
+    }
+
+    @Test
+    public void testItemStackMirrorPreservesComponents() {
+        var original = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 3);
+        Component name = Component.literal("26.3 mirror");
+        original.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, name);
+
+        ItemStack mirror = MinecraftReflection.getBukkitItemStack(original);
+        mirror.setAmount(7);
+        assertEquals(7, original.getCount());
+
+        var roundTrip = (net.minecraft.world.item.ItemStack) MinecraftReflection.getMinecraftItemStack(mirror);
+        assertEquals(7, roundTrip.getCount());
+        assertEquals(name, roundTrip.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME));
     }
 
     @Test
     public void testGameProfile() {
         assertEquals(GameProfile.class, MinecraftReflection.getGameProfileClass());
+    }
+
+    @Test
+    public void testBundleDelimiterClass() {
+        assertEquals(BundleDelimiterPacket.class, MinecraftReflection.getBundleDelimiterClass().orElse(null));
+        // the class is cached after the first call
+        assertSame(MinecraftReflection.getBundleDelimiterClass(), MinecraftReflection.getBundleDelimiterClass());
+        assertTrue(MinecraftReflection.isBundleDelimiter(BundleDelimiterPacket.class));
+        assertFalse(MinecraftReflection.isBundleDelimiter(ClientboundAnimatePacket.class));
     }
 
     @Test

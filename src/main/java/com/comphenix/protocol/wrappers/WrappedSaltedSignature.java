@@ -8,7 +8,8 @@ import com.google.common.primitives.Longs;
 
 /**
  * Wrapper representing the signature data associated to signed data by the player. This includes signed chat messages
- * and login encryption acknowledgments.
+ * and login encryption acknowledgments. Since 26.4, standalone conversions use a local handle.
+ * Minecraft no longer has a corresponding packet field or native signature pair.
  */
 public class WrappedSaltedSignature extends AbstractWrapper {
 
@@ -17,24 +18,24 @@ public class WrappedSaltedSignature extends AbstractWrapper {
     private final StructureModifier<Object> modifier;
 
     /**
-     * Construct a wrapper from a NMS handle
+     * Construct a wrapper from a native or local handle
      * 
      * @param handle NMS Signature object
      */
     public WrappedSaltedSignature(Object handle) {
-        super(MinecraftReflection.getSaltedSignatureClass());
+        super(signatureType());
 
         this.setHandle(handle);
-        this.modifier = new StructureModifier<>(MinecraftReflection.getSaltedSignatureClass()).withTarget(handle);
+        this.modifier = StructureModifier.forClass(getHandleType()).withTarget(handle);
     }
 
     /**
-     * Construct a wrapper and NMS handle containing the given values
+     * Construct a wrapper and handle containing the given values
      * @param salt salt/nonce for this signature
      * @param signature binary cryptographic signature
      */
     public WrappedSaltedSignature(long salt, byte[] signature) {
-        super(MinecraftReflection.getSaltedSignatureClass());
+        super(signatureType());
 
         if (CONSTRUCTOR == null) {
             CONSTRUCTOR = Accessors.getConstructorAccessor(
@@ -43,7 +44,22 @@ public class WrappedSaltedSignature extends AbstractWrapper {
         }
 
         this.setHandle(CONSTRUCTOR.invoke(salt, signature));
-        this.modifier = new StructureModifier<>(MinecraftReflection.getSaltedSignatureClass()).withTarget(this.handle);
+        this.modifier = StructureModifier.forClass(getHandleType()).withTarget(this.handle);
+    }
+
+    private static Class<?> signatureType() {
+        Class<?> handleType = MinecraftReflection.getSaltedSignatureClass();
+        return handleType != null ? handleType : LocalSignature.class;
+    }
+
+    private static final class LocalSignature {
+        private long salt;
+        private byte[] signature;
+
+        private LocalSignature(long salt, byte[] signature) {
+            this.salt = salt;
+            this.signature = signature;
+        }
     }
 
     /**

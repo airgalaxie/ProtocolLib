@@ -16,6 +16,7 @@ package com.comphenix.protocol;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -36,6 +37,8 @@ import com.comphenix.protocol.utility.MinecraftReflection;
 import com.comphenix.protocol.utility.MinecraftVersion;
 import com.comphenix.protocol.wrappers.WrappedChatComponent;
 
+import net.minecraft.network.protocol.common.ClientboundPostEffectsPacket;
+import net.minecraft.network.protocol.common.ClientboundStoreCookiePacket;
 import net.minecraft.network.protocol.login.ServerboundHelloPacket;
 
 /**
@@ -255,6 +258,30 @@ public class PacketTypeTest {
             assertEquals(type, roundTrip);
         }
     }
+
+    @Test
+    public void testMinecraft264PacketMappings() {
+        assertEquals(0x26, PacketType.Play.Server.ADD_TRANSIENT_BLOCK.getCurrentId());
+        assertEquals(0x27, PacketType.Play.Server.UNLOAD_CHUNK.getCurrentId());
+        assertNotEquals(PacketType.Play.Server.ADD_TRANSIENT_BLOCK, PacketType.Play.Server.UNLOAD_CHUNK);
+
+        assertEquals(0x54, PacketType.Play.Server.POST_EFFECTS.getCurrentId());
+        assertEquals(0x7C, PacketType.Play.Server.SWING_ANIMATION.getCurrentId());
+        assertEquals(0x2E, PacketType.Play.Client.PUNCH.getCurrentId());
+        assertNotEquals(PacketType.Play.Client.PUNCH, PacketType.Play.Client.RECIPE_SETTINGS);
+        assertTrue(PacketType.Play.Client.ARM_ANIMATION.isDeprecated());
+        assertFalse(PacketType.Play.Client.ARM_ANIMATION.isSupported());
+    }
+
+    @Test
+    public void testMinecraft264ConfigurationPacketMappings() {
+        assertEquals(0x0A, PacketType.Configuration.Server.POST_EFFECTS.getCurrentId());
+        assertEquals(ClientboundPostEffectsPacket.class, PacketType.Configuration.Server.POST_EFFECTS.getPacketClass());
+        assertEquals(0x0B, PacketType.Configuration.Server.STORE_COOKIE.getCurrentId());
+        assertEquals(ClientboundStoreCookiePacket.class, PacketType.Configuration.Server.STORE_COOKIE.getPacketClass());
+        assertEquals(0x14, PacketType.Configuration.Server.CODE_OF_CONDUCT.getCurrentId());
+        assertEquals(0x15, PacketType.Configuration.Server.COMMANDS.getCurrentId());
+    }
     
     @Test
     public void testPacketCodec() {
@@ -320,7 +347,6 @@ public class PacketTypeTest {
     }
 
     @Test
-    @Disabled // TODO -- lots of constructor parameters :(
     public void testCreateMapChunk() {
         new PacketContainer(PacketType.Play.Server.MAP_CHUNK);
     }
@@ -346,8 +372,7 @@ public class PacketTypeTest {
 			}
 
             if (type == PacketType.Play.Server.ENTITY_SOUND
-                || type == PacketType.Play.Server.SCOREBOARD_OBJECTIVE
-                || type == PacketType.Play.Server.MAP_CHUNK) {
+                || type == PacketType.Play.Server.SCOREBOARD_OBJECTIVE) {
                 continue;
             }
 

@@ -18,6 +18,7 @@
 package com.comphenix.protocol.utility;
 
 import com.comphenix.protocol.BukkitInitialization;
+import net.minecraft.SharedConstants;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -48,12 +49,12 @@ class MinecraftVersionTest {
 
     @Test
     void testCurrent() {
-        assertEquals(new MinecraftVersion(MinecraftReflectionTestUtil.RELEASE_TARGET), MinecraftVersion.getCurrentVersion());
+        assertEquals(MinecraftVersion.LATEST, MinecraftVersion.getCurrentVersion());
     }
 
     @Test
     void testCurrentProtocol() {
-        assertEquals(net.minecraft.SharedConstants.getCurrentVersion().protocolVersion(), MinecraftProtocolVersion.getCurrentVersion());
+        assertEquals(SharedConstants.getCurrentVersion().protocolVersion(), MinecraftProtocolVersion.getCurrentVersion());
     }
 
     @Test

@@ -18,6 +18,8 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
@@ -33,8 +35,8 @@ import net.bytebuddy.matcher.ElementMatchers;
  * by default. Constructing a new wrapper instance will give out a handle to a completely new implemented type, that
  * allows to set a key and some kind of data of any choice.
  * <p>
- * Note that constructing this class from a generic handle is only possible for the spigot-specific UnknownPayload type.
- * All other payloads should be accessed via a structure modifier directly.
+ * Constructing this class from a generic handle requires either retained raw byte data, such as {@code DiscardedPayload},
+ * or a writable serialization method on the concrete payload type.
  *
  * @author Pasqual Koschmieder
  */
@@ -46,7 +48,16 @@ public final class CustomPacketPayloadWrapper {
     private static final ConstructorAccessor PAYLOAD_WRAPPER_CONSTRUCTOR;
 
     private static final MethodAccessor GET_ID_PAYLOAD_METHOD;
+    private static final MethodAccessor GET_ID_HOLDER_PAYLOAD_METHOD;
+    private static final MethodAccessor GET_ID_PAYLOAD_HOLDER_METHOD;
     private static final MethodAccessor SERIALIZE_PAYLOAD_METHOD;
+    private static final Class<?> PAYLOAD_SERIALIZER_CLASS;
+    private static final ConcurrentHashMap<Class<?>, Optional<MethodAccessor>> SERIALIZE_PAYLOAD_METHODS =
+            new ConcurrentHashMap<>();
+
+    /** True when running on the nested-ID API where DiscardedPayload is used instead of the ByteBuddy proxy. */
+    private static final boolean USE_DISCARDED_PAYLOAD;
+    private static final boolean DISCARDED_PAYLOAD_USES_BYTE_ARRAY;
 
     private static final EquivalentConverter<CustomPacketPayloadWrapper> CONVERTER;
 
@@ -55,22 +66,73 @@ public final class CustomPacketPayloadWrapper {
             MINECRAFT_KEY_CLASS = MinecraftReflection.getMinecraftKeyClass();
             CUSTOM_PACKET_PAYLOAD_CLASS = MinecraftReflection.getMinecraftClass("network.protocol.common.custom.CustomPacketPayload");
 
-            Method getPayloadId = FuzzyReflection.fromClass(CUSTOM_PACKET_PAYLOAD_CLASS).getMethod(FuzzyMethodContract.newBuilder()
-                    .banModifier(Modifier.STATIC)
-                    .returnTypeExact(MINECRAFT_KEY_CLASS)
-                    .parameterCount(0)
-                    .build());
-            GET_ID_PAYLOAD_METHOD = Accessors.getMethodAccessor(getPayloadId);
+            Method getPayloadId = null;
+            Method getPayloadIdHolder = null;
+            Method getPayloadIdFromHolder = null;
+            boolean useDiscardedPayload = false;
+            try {
+                getPayloadId = FuzzyReflection.fromClass(CUSTOM_PACKET_PAYLOAD_CLASS).getMethod(FuzzyMethodContract.newBuilder()
+                        .banModifier(Modifier.STATIC)
+                        .returnTypeExact(MINECRAFT_KEY_CLASS)
+                        .parameterCount(0)
+                        .build());
+            } catch (IllegalArgumentException ignored) {
+                // Paper 26: the payload exposes its identifier through one intermediate record.
+                Method[] accessors = findChainedIdAccessors(CUSTOM_PACKET_PAYLOAD_CLASS, MINECRAFT_KEY_CLASS);
+                getPayloadIdHolder = accessors[0];
+                getPayloadIdFromHolder = accessors[1];
+                useDiscardedPayload = true;
+            }
+            GET_ID_PAYLOAD_METHOD = getPayloadId != null ? Accessors.getMethodAccessor(getPayloadId) : null;
+            GET_ID_HOLDER_PAYLOAD_METHOD = getPayloadIdHolder != null
+                    ? Accessors.getMethodAccessor(getPayloadIdHolder) : null;
+            GET_ID_PAYLOAD_HOLDER_METHOD = getPayloadIdFromHolder != null
+                    ? Accessors.getMethodAccessor(getPayloadIdFromHolder) : null;
+            USE_DISCARDED_PAYLOAD = useDiscardedPayload;
 
-            Method serializePayloadData = FuzzyReflection.fromClass(CUSTOM_PACKET_PAYLOAD_CLASS).getMethod(FuzzyMethodContract.newBuilder()
-                    .banModifier(Modifier.STATIC)
-                    .returnTypeVoid()
-                    .parameterCount(1)
-                    .parameterDerivedOf(ByteBuf.class, 0)
-                    .build());
-            SERIALIZE_PAYLOAD_METHOD = Accessors.getMethodAccessor(serializePayloadData);
+            Method serializePayloadData = null;
+            try {
+                serializePayloadData = FuzzyReflection.fromClass(CUSTOM_PACKET_PAYLOAD_CLASS).getMethod(FuzzyMethodContract.newBuilder()
+                        .banModifier(Modifier.STATIC)
+                        .returnTypeVoid()
+                        .parameterCount(1)
+                        .parameterDerivedOf(ByteBuf.class, 0)
+                        .build());
+            } catch (IllegalArgumentException ignored) {
+                // Paper 26 declares the write method on each concrete payload instead.
+            }
+            SERIALIZE_PAYLOAD_METHOD = serializePayloadData != null
+                    ? Accessors.getMethodAccessor(serializePayloadData) : null;
+            if (serializePayloadData == null) {
+                ByteBuf buffer = Unpooled.buffer();
+                try {
+                    PAYLOAD_SERIALIZER_CLASS = MinecraftReflection.getPacketDataSerializer(buffer).getClass();
+                } finally {
+                    if (buffer.refCnt() > 0) {
+                        buffer.release();
+                    }
+                }
+            } else {
+                PAYLOAD_SERIALIZER_CLASS = null;
+            }
 
-            Constructor<?> payloadWrapperConstructor = makePayloadWrapper();
+            Constructor<?> payloadWrapperConstructor;
+            boolean discardedPayloadUsesByteArray = false;
+            if (useDiscardedPayload) {
+                Class<?> discardedPayloadClass = MinecraftReflection.getMinecraftClass(
+                        "network.protocol.common.custom.DiscardedPayload");
+                try {
+                    payloadWrapperConstructor = discardedPayloadClass.getConstructor(
+                            MINECRAFT_KEY_CLASS, byte[].class);
+                    discardedPayloadUsesByteArray = true;
+                } catch (NoSuchMethodException exception) {
+                    payloadWrapperConstructor = discardedPayloadClass.getConstructor(
+                            MINECRAFT_KEY_CLASS, ByteBuf.class);
+                }
+            } else {
+                payloadWrapperConstructor = makePayloadWrapper();
+            }
+            DISCARDED_PAYLOAD_USES_BYTE_ARRAY = discardedPayloadUsesByteArray;
             PAYLOAD_WRAPPER_CONSTRUCTOR = Accessors.getConstructorAccessor(payloadWrapperConstructor);
 
             CONVERTER = new EquivalentConverter<CustomPacketPayloadWrapper>() {
@@ -94,6 +156,41 @@ public final class CustomPacketPayloadWrapper {
         }
     }
 
+    private static Method[] findChainedIdAccessors(Class<?> payloadClass, Class<?> keyClass) {
+        Method payloadAccessor = null;
+        Method keyAccessor = null;
+        FuzzyMethodContract keyAccessorContract = FuzzyMethodContract.newBuilder()
+                .banModifier(Modifier.STATIC)
+                .returnTypeExact(keyClass)
+                .parameterCount(0)
+                .build();
+
+        for (Method candidate : payloadClass.getMethods()) {
+            if (Modifier.isStatic(candidate.getModifiers()) || candidate.getParameterCount() != 0) {
+                continue;
+            }
+
+            Method candidateKeyAccessor;
+            try {
+                candidateKeyAccessor = FuzzyReflection.fromClass(candidate.getReturnType(), true)
+                        .getMethod(keyAccessorContract);
+            } catch (IllegalArgumentException ignored) {
+                continue;
+            }
+
+            if (payloadAccessor != null) {
+                throw new IllegalArgumentException("Multiple CustomPacketPayload identifier accessors found");
+            }
+            payloadAccessor = candidate;
+            keyAccessor = candidateKeyAccessor;
+        }
+
+        if (payloadAccessor == null) {
+            throw new IllegalArgumentException("Unable to find a CustomPacketPayload identifier accessor");
+        }
+        return new Method[]{payloadAccessor, keyAccessor};
+    }
+
     private static Constructor<?> makePayloadWrapper() throws Exception {
         return new ByteBuddy()
                 .subclass(Object.class)
@@ -114,6 +211,64 @@ public final class CustomPacketPayloadWrapper {
                 .load(ByteBuddyFactory.getInstance().getClassLoader(), ClassLoadingStrategy.Default.INJECTION)
                 .getLoaded()
                 .getConstructor(MinecraftReflection.getMinecraftKeyClass(), byte[].class);
+    }
+
+    private static Optional<MethodAccessor> findSerializePayloadMethod(Class<?> payloadClass) {
+        Method serializeMethod = null;
+        for (Method candidate : FuzzyReflection.fromClass(payloadClass, true).getMethods()) {
+            if (Modifier.isStatic(candidate.getModifiers())
+                    || candidate.getReturnType() != void.class
+                    || candidate.getParameterCount() != 1) {
+                continue;
+            }
+
+            Class<?> parameterClass = candidate.getParameterTypes()[0];
+            if (parameterClass == Object.class || !parameterClass.isAssignableFrom(PAYLOAD_SERIALIZER_CLASS)) {
+                continue;
+            }
+            if (serializeMethod != null) {
+                throw new IllegalArgumentException("Multiple CustomPacketPayload serialization methods found on "
+                        + payloadClass.getName());
+            }
+            serializeMethod = candidate;
+        }
+
+        if (serializeMethod == null) {
+            return Optional.empty();
+        }
+        serializeMethod.setAccessible(true);
+        return Optional.of(Accessors.getMethodAccessor(serializeMethod));
+    }
+
+    private static MethodAccessor getSerializePayloadMethod(Object payload) {
+        if (SERIALIZE_PAYLOAD_METHOD != null) {
+            return SERIALIZE_PAYLOAD_METHOD;
+        }
+        return SERIALIZE_PAYLOAD_METHODS
+                .computeIfAbsent(payload.getClass(), CustomPacketPayloadWrapper::findSerializePayloadMethod)
+                .orElse(null);
+    }
+
+    private static byte[] serializePayload(Object payload) {
+        MethodAccessor serializeMethod = getSerializePayloadMethod(payload);
+        if (serializeMethod == null) {
+            throw new UnsupportedOperationException(
+                    "Cannot extract raw custom payload bytes from " + payload.getClass().getName()
+                            + ": payload has no byte array, ByteBuf, or serialization method");
+        }
+
+        ByteBuf buffer = Unpooled.buffer();
+        try {
+            Object serializer = MinecraftReflection.getPacketDataSerializer(buffer);
+            serializeMethod.invoke(payload, serializer);
+            byte[] result = new byte[buffer.readableBytes()];
+            buffer.getBytes(buffer.readerIndex(), result);
+            return result;
+        } finally {
+            if (buffer.refCnt() > 0) {
+                buffer.release();
+            }
+        }
     }
 
     // ====== api methods ======
@@ -171,27 +326,37 @@ public final class CustomPacketPayloadWrapper {
      * @return a wrapper holding the minecraft key and payload of the given custom payload instance.
      */
     public static CustomPacketPayloadWrapper fromUnknownPayload(Object payload) {
-        Object messageId = GET_ID_PAYLOAD_METHOD.invoke(payload);
-        MinecraftKey id = MinecraftKey.getConverter().getSpecific(messageId);
+        MinecraftKey id = getPayloadId(payload);
 
         // we read and retain the underlying buffer in case the class uses a buffer to store the data
         // this way, when passing the packet to further handling, the buffer is not released and can be re-used
-        StructureModifier<Object> modifier = new StructureModifier<>(payload.getClass()).withTarget(payload);
-        byte[] messagePayload = modifier.withType(ByteBuf.class).optionRead(0)
-                .map(buffer -> {
-                    ByteBuf buf = (ByteBuf) buffer;
-                    byte[] data = StreamSerializer.getDefault().getBytesAndRelease(buf.markReaderIndex().retain());
-                    buf.resetReaderIndex();
-                    return data;
-                })
-                .orElseGet(() -> {
-                    ByteBuf buffer = Unpooled.buffer();
-                    Object serializer = MinecraftReflection.getPacketDataSerializer(buffer);
-                    SERIALIZE_PAYLOAD_METHOD.invoke(payload, serializer);
-                    return StreamSerializer.getDefault().getBytesAndRelease(buffer);
-                });
+        StructureModifier<Object> modifier = StructureModifier.forClass(payload.getClass()).withTarget(payload);
+        byte[] messagePayload = (byte[]) modifier.withType(byte[].class).readSafely(0);
+        if (messagePayload != null) {
+            messagePayload = messagePayload.clone();
+        } else {
+            messagePayload = modifier.withType(ByteBuf.class).optionRead(0)
+                    .map(buffer -> {
+                        ByteBuf buf = (ByteBuf) buffer;
+                        byte[] data = StreamSerializer.getDefault().getBytesAndRelease(buf.markReaderIndex().retain());
+                        buf.resetReaderIndex();
+                        return data;
+                    })
+                    .orElseGet(() -> serializePayload(payload));
+        }
 
         return new CustomPacketPayloadWrapper(messagePayload, id);
+    }
+
+    private static MinecraftKey getPayloadId(Object payload) {
+        Object messageId;
+        if (GET_ID_PAYLOAD_METHOD != null) {
+            messageId = GET_ID_PAYLOAD_METHOD.invoke(payload);
+        } else {
+            Object idHolder = GET_ID_HOLDER_PAYLOAD_METHOD.invoke(payload);
+            messageId = GET_ID_PAYLOAD_HOLDER_METHOD.invoke(idHolder);
+        }
+        return MinecraftKey.getConverter().getSpecific(messageId);
     }
 
     /**
@@ -230,6 +395,13 @@ public final class CustomPacketPayloadWrapper {
      * @return a new payload wrapper instance using the provided message id and payload.
      */
     public Object newHandle() {
+        if (USE_DISCARDED_PAYLOAD) {
+            if (DISCARDED_PAYLOAD_USES_BYTE_ARRAY) {
+                return PAYLOAD_WRAPPER_CONSTRUCTOR.invoke(this.getGenericId(), this.payload);
+            }
+            ByteBuf buf = Unpooled.copiedBuffer(this.payload);
+            return PAYLOAD_WRAPPER_CONSTRUCTOR.invoke(this.getGenericId(), buf);
+        }
         return PAYLOAD_WRAPPER_CONSTRUCTOR.invoke(this.getGenericId(), this.payload);
     }
 

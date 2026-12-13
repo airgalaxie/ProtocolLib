@@ -35,6 +35,7 @@ import com.comphenix.protocol.reflect.StructureModifier;
 import com.comphenix.protocol.reflect.accessors.Accessors;
 import com.comphenix.protocol.reflect.accessors.ConstructorAccessor;
 import com.comphenix.protocol.reflect.accessors.FieldAccessor;
+import com.comphenix.protocol.reflect.cloning.ImmutableDetector;
 import com.comphenix.protocol.reflect.fuzzy.FuzzyFieldContract;
 import com.comphenix.protocol.reflect.fuzzy.FuzzyMethodContract;
 import com.comphenix.protocol.reflect.instances.DefaultInstances;
@@ -69,7 +70,7 @@ public class StructureCache {
 
     // packet data serializer which always returns an empty nbt tag compound
     private static final Object TRICK_INIT_LOCK = new Object();
-    private static boolean TRICK_TRIED = false;
+    private static volatile boolean TRICK_TRIED = false;
 
     private static Function<ByteBuf, Object> TRICKED_DATA_SERIALIZER_BASE;
     private static Supplier<Object> TRICKED_DATA_SERIALIZER_JSON;
@@ -82,15 +83,26 @@ public class StructureCache {
         return newInstance(packetClass);
     }
 
+    // determineBestCreator can re-enter this cache (legacy 1.8 packet registry), which
+    // ConcurrentHashMap.computeIfAbsent rejects on Java 9+, so use get/put instead.
+    private static Optional<Supplier<Object>> creatorFor(Class<?> clazz) {
+        Optional<Supplier<Object>> creator = CACHED_INSTANCE_CREATORS.get(clazz);
+        if (creator == null) {
+            creator = Optional.ofNullable(determineBestCreator(clazz));
+            Optional<Supplier<Object>> existing = CACHED_INSTANCE_CREATORS.putIfAbsent(clazz, creator);
+            if (existing != null) {
+                creator = existing;
+            }
+        }
+        return creator;
+    }
+
     public static boolean canCreateInstance(Class<?> clazz) {
-        Optional<Supplier<Object>> creator = CACHED_INSTANCE_CREATORS.computeIfAbsent(clazz, x ->
-            Optional.ofNullable(determineBestCreator(clazz)));
-        return creator.isPresent();
+        return creatorFor(clazz).isPresent();
     }
 
     public static Object newInstance(Class<?> clazz) {
-        Optional<Supplier<Object>> creator = CACHED_INSTANCE_CREATORS.computeIfAbsent(clazz, x ->
-            Optional.ofNullable(determineBestCreator(clazz)));
+        Optional<Supplier<Object>> creator = creatorFor(clazz);
         if (!creator.isPresent()) {
             throw new IllegalArgumentException("Cannot create instance of " + clazz);
         }
@@ -98,20 +110,48 @@ public class StructureCache {
     }
 
     static Supplier<Object> determineBestCreator(Class<?> clazz) {
-        // certain packets are singletons which can't really be created
-        if (MinecraftReflection.isPacketClass(clazz)) {
+        // Optional's erased private constructor would create Optional<Object> via InstanceCreator.
+        if (clazz == Optional.class) {
+            return Optional::empty;
+        }
+
+        boolean packetClass = MinecraftReflection.isPacketClass(clazz);
+        boolean immutableClass = ImmutableDetector.isImmutable(clazz);
+
+        // Certain packets are singletons which can't really be created. Immutable classes may also expose multiple
+        // constant instances as an enum replacement, which should be reused instead of invoking their constructors.
+        if (packetClass || immutableClass) {
             FuzzyReflection fuzzy = FuzzyReflection.fromClass(clazz, false);
             List<Field> singletons = fuzzy.getFieldList(FuzzyFieldContract.newBuilder()
                 .typeExact(clazz)
                 .requireModifier(Modifier.STATIC)
                 .requireModifier(Modifier.PUBLIC)
                 .build());
-            if (singletons.size() == 1) {
+
+            // Preserve the existing packet singleton behavior.
+            if (packetClass && singletons.size() == 1) {
                 FieldAccessor accessor = Accessors.getFieldAccessor(singletons.get(0));
                 try {
                     accessor.get(null);
                     return () -> accessor.get(null);
                 } catch (Exception ignored) {
+                }
+            }
+
+            if (immutableClass) {
+                for (Field singleton : singletons) {
+                    if (!Modifier.isFinal(singleton.getModifiers())) {
+                        continue;
+                    }
+
+                    FieldAccessor accessor = Accessors.getFieldAccessor(singleton);
+                    try {
+                        Object instance = accessor.get(null);
+                        if (instance != null) {
+                            return () -> instance;
+                        }
+                    } catch (Exception ignored) {
+                    }
                 }
             }
         }
@@ -124,7 +164,10 @@ public class StructureCache {
         } catch (Exception ignored) {
         }
 
-        WrappedStreamCodec streamCodec = PacketRegistry.getStreamCodec(clazz);
+        // stream codecs only exist on 1.20.5+; on legacy versions asking the registry re-enters its own
+        // initialization (createOldRegister builds StructureModifiers, which land back here)
+        WrappedStreamCodec streamCodec = MinecraftVersion.v1_20_5.atOrAbove()
+            ? PacketRegistry.getStreamCodec(clazz) : null;
 
         // use the new stream codec for versions above 1.20.5 if possible
         if (streamCodec != null && tryInitTrickDataSerializer()) {
@@ -146,13 +189,11 @@ public class StructureCache {
                         throw ex;
                     }
 
-                    Object serializer = TRICKED_DATA_SERIALIZER_BASE.apply(Unpooled.copiedBuffer(data));
+                    Object serializer = TRICKED_DATA_SERIALIZER_BASE.apply(Unpooled.wrappedBuffer(data));
                     streamCodec.decode(serializer);
 
-                    return () -> {
-                        ((ByteBuf) serializer).readerIndex(0);
-                        return streamCodec.decode(serializer);
-                    };
+                    // a new (wrapping, not copying) buffer per packet: rewinding one shared buffer is not thread-safe
+                    return () -> streamCodec.decode(TRICKED_DATA_SERIALIZER_BASE.apply(Unpooled.wrappedBuffer(data)));
                 } catch (Exception ignored1) {
                     try {
                         // try with the json accessor
